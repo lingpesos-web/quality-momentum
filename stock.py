@@ -107,6 +107,20 @@ def save_json(filepath, data):
     pass
 
 
+VALID_NAV_TABS = [
+  "Dashboard",
+  "Active Positions",
+  "Options",
+  "Live Real-Time Quotes",
+  "Screener",
+  "Watchlist",
+  "Commodities, Metals, Crypto & FX",
+  "Asia & Europe Macro & Puts Radar",
+  "AI Macro & Trade Co-Pilot",
+  "News & Earnings",
+  "Settings"
+]
+
 DEFAULT_UI_STATE = {
   "nav_radio": "Dashboard",
   "wl_folder": "Active Portfolio",
@@ -118,6 +132,10 @@ DEFAULT_UI_STATE = {
 saved_ui = load_json(UI_STATE_FILE, DEFAULT_UI_STATE)
 if not isinstance(saved_ui, dict):
   saved_ui = dict(DEFAULT_UI_STATE)
+if saved_ui.get("nav_radio") == "Precious Metals, Crypto & Currency":
+  saved_ui["nav_radio"] = "Commodities, Metals, Crypto & FX"
+if saved_ui.get("nav_radio") not in VALID_NAV_TABS:
+  saved_ui["nav_radio"] = "Dashboard"
 
 # --- INITIALIZE SESSION STATE & URL ROUTING ---
 for k, v in [
@@ -147,7 +165,10 @@ for k, v in [
   ("live_sort_sel", "Rank: Action Signal (Buy First)"),
   ("live_auto_ref_sel", "Auto: 60s"),
   ("live_edit_mode", False),
-  ("live_refresh_nonce", 0)
+  ("live_refresh_nonce", 0),
+  ("asia_eu_ai_report", ""),
+  ("asia_eu_ai_report_title", ""),
+  ("latest_alerts_cache", [])
 ]:
   if k not in st.session_state:
     st.session_state[k] = v
@@ -207,12 +228,25 @@ h1{font-size:1.65rem !important;margin-bottom:0.45rem !important;}
 h2{font-size:1.30rem !important;margin-bottom:0.35rem !important;}
 h3{font-size:1.08rem !important;margin-bottom:0.30rem !important;}
 .num{font-family:'JetBrains Mono','Inter',monospace;font-variant-numeric:tabular-nums;}
-.macro-container{display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto;padding-bottom:3px;margin-bottom:6px;width:100%;}
-.macro-card{flex:1 1 0px;min-width:80px;background:#ffffff;border:1px solid #e2dcd0;border-radius:6px;padding:5px 4px;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,0.02);line-height:1.22;}
-.macro-title{font-size:0.66rem;color:#64748b;text-transform:uppercase;font-weight:700;letter-spacing:0.03em;white-space:nowrap;}
-.macro-price{font-size:0.90rem;font-weight:800;color:#111827;margin:1px 0;white-space:nowrap;font-variant-numeric:tabular-nums;}
-.tick-pos{color:#15803d;font-size:0.70rem;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;}
-.tick-neg{color:#b91c1c;font-size:0.70rem;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;}
+.macro-container{display:flex;flex-wrap:nowrap;gap:4px;overflow-x:auto;padding-bottom:3px;margin-bottom:6px;width:100%;}
+.macro-card{flex:1 1 0px;min-width:72px;background:#ffffff;border:1px solid #e2dcd0;border-radius:6px;padding:4px 3px;text-align:center;box-shadow:0 1px 2px rgba(0,0,0,0.02);line-height:1.20;}
+.macro-title{font-size:0.62rem;color:#64748b;text-transform:uppercase;font-weight:700;letter-spacing:0.02em;white-space:nowrap;}
+.macro-price{font-size:0.86rem;font-weight:800;color:#111827;margin:1px 0;white-space:nowrap;font-variant-numeric:tabular-nums;}
+.tick-pos{color:#15803d;font-size:0.66rem;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;}
+.tick-neg{color:#b91c1c;font-size:0.66rem;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums;}
+@keyframes pulseAlert{0%{box-shadow:0 0 0 0 rgba(239,68,68,0.65);}70%{box-shadow:0 0 0 8px rgba(239,68,68,0);}100%{box-shadow:0 0 0 0 rgba(239,68,68,0);}}
+@keyframes pulseOpp{0%{box-shadow:0 0 0 0 rgba(197,160,89,0.75);}70%{box-shadow:0 0 0 8px rgba(197,160,89,0);}100%{box-shadow:0 0 0 0 rgba(197,160,89,0);}}
+.sb-alert-box{border-radius:6px;padding:7px 9px;margin:4px 0 10px 0;font-size:0.72rem;line-height:1.35;font-weight:700;}
+.sb-alert-crit{background:#7f1d1d;border:1px solid #f87171;color:#fef2f2 !important;animation:pulseAlert 1.9s infinite;}
+.sb-alert-opp{background:#14532d;border:1px solid #c5a059;color:#f0fdf4 !important;animation:pulseOpp 2.2s infinite;}
+.alert-card{background:#ffffff;border:1px solid #e2dcd0;border-left:4px solid #0f291e;border-radius:6px;padding:8px 12px;margin-bottom:7px;font-size:0.82rem;line-height:1.4;}
+.alert-crit{border-left-color:#b91c1c;background:#fef2f2;}
+.alert-opp{border-left-color:#15803d;background:#f0fdf4;}
+.alert-watch{border-left-color:#d97706;background:#fffbeb;}
+.vxn-gauge-grid{display:grid;grid-template-columns:repeat(4, minmax(0, 1fr));gap:6px;margin:8px 0 12px 0;}
+@media (max-width:900px){.vxn-gauge-grid{grid-template-columns:repeat(2, minmax(0, 1fr));}}
+.vxn-zone-card{border-radius:6px;padding:8px 10px;border:1px solid #e2dcd0;background:#ffffff;font-size:0.75rem;line-height:1.35;}
+.vxn-zone-active{border:2px solid #0f291e;box-shadow:0 2px 6px rgba(15,41,30,0.14);}
 .risk-strip{display:grid;grid-template-columns:repeat(5, minmax(0, 1fr));gap:8px;background:#0f291e;color:#f4efe6;border-radius:8px;padding:9px 14px;margin-bottom:12px;border:1px solid #1e4232;}
 @media (max-width:900px){.risk-strip{grid-template-columns:repeat(2, minmax(0, 1fr));}}
 .risk-item-lbl{font-size:0.64rem;text-transform:uppercase;letter-spacing:0.07em;color:#c5a059;font-weight:700;}
@@ -499,8 +533,9 @@ GICS_SECTORS = {
     "WMT", "COST", "TGT", "HD", "LOW", "TJX", "ROST", "NKE", "ONON", "DECK",
     "LULU", "SBUX", "CMG", "CAVA", "SHAK", "MCD", "YUM", "DPZ", "PG", "KO", "PEP", "PM"
   ],
-  "Indexes, Precious Metals & Crypto": [
+  "Indexes, Commodities, Metals & Crypto": [
     "^GSPC", "^DJI", "^IXIC", "GC=F", "SI=F", "HG=F", "PL=F", "GLD", "SLV",
+    "CL=F", "BZ=F", "NG=F", "URA", "USO", "ZW=F", "ZC=F", "ZS=F",
     "BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD", "DX-Y.NYB", "JPY=X", "EURUSD=X"
   ]
 }
@@ -2681,6 +2716,206 @@ def render_option_scenario_pl_chart(row_dict):
   st.plotly_chart(fig, use_container_width=True)
 
 
+def _build_qqq_vxn_hedge_candidates(account_size=100000):
+  """Fetches live QQQ 60-90 DTE Long Put, Bear Put Spread, and PSQ hedge suggestions sized to 2-3% of account."""
+  quotes = fetch_v8_quotes_batch(("QQQ", "^VXN", "^VIX", "PSQ"), refresh_bucket=int(time.time() // 45))
+  qqq_q = quotes.get("QQQ") or {"Price": 650.0, "Change_Pct": 0.0}
+  vxn_q = quotes.get("^VXN") or {"Price": 24.0, "Change_Pct": 0.0}
+  vix_q = quotes.get("^VIX") or {"Price": 20.0, "Change_Pct": 0.0}
+  psq_q = quotes.get("PSQ") or {"Price": 35.0, "Change_Pct": 0.0}
+
+  qqq_px = float(qqq_q["Price"])
+  vxn_val = float(vxn_q["Price"])
+  vix_val = float(vix_q["Price"])
+  psq_px = float(psq_q["Price"])
+  budget_2pct = max(200.0, float(account_size) * 0.02)
+  budget_3pct = max(300.0, float(account_size) * 0.03)
+
+  if vxn_val < 22.0:
+    zone = "CALM"
+    zone_title = "CALM ZONE (VXN < 22) — BUY CHEAP PUT INSURANCE"
+    zone_action = "Best window to buy 60–90 DTE OTM QQQ Long Puts (7%–10% OTM) sized to 2%–3% of account."
+    zone_bg, zone_fg, zone_bd = "#dcfce7", "#14532d", "#86efac"
+  elif vxn_val < 25.0:
+    zone = "UNEASY"
+    zone_title = "UNEASY ZONE (VXN 22–25) — USE BEAR PUT SPREADS OR PSQ"
+    zone_action = "Outright puts are getting pricier. Switch to 60–90 DTE QQQ Bear Put Spreads (~8% / ~15% OTM) or PSQ (-1x ETF) to avoid overpaying for IV."
+    zone_bg, zone_fg, zone_bd = "#fef9c3", "#854d0e", "#fde047"
+  elif vxn_val <= 35.0:
+    zone = "STRESSED"
+    zone_title = "STRESSED ZONE (VXN 25–35) — DO NOT CHASE OVERPRICED PUTS"
+    zone_action = "Put premiums are elevated. Do NOT buy new outright puts here. Hold existing hedges and start scaling out profits in pieces at 2x–5x."
+    zone_bg, zone_fg, zone_bd = "#ffedd5", "#9a3412", "#fdba74"
+  else:
+    zone = "CRISIS"
+    zone_title = "CRISIS ZONE (VXN > 35) — HARVEST REMAINING HEDGES INTO PANIC"
+    zone_action = "Peak fear spike. Buy NO new puts — take profits on remaining hedges into the panic and prepare to redeploy into quality leaders / LEAPS."
+    zone_bg, zone_fg, zone_bd = "#fee2e2", "#991b1b", "#fca5a5"
+
+  long_puts = []
+  bear_spreads = []
+  chosen_exp_str, chosen_dte = None, 75
+  try:
+    exps = _fetch_option_expirations_resilient("QQQ")
+    now_dt = datetime.now(ZoneInfo("America/New_York")).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    exp_dtes = []
+    for e_s in exps:
+      try:
+        d_l = (datetime.strptime(e_s, "%Y-%m-%d") - now_dt).days
+        if 45 <= d_l <= 115:
+          exp_dtes.append((d_l, e_s))
+      except Exception:
+        continue
+    if not exp_dtes and exps:
+      for e_s in exps:
+        try:
+          d_l = (datetime.strptime(e_s, "%Y-%m-%d") - now_dt).days
+          if d_l >= 25:
+            exp_dtes.append((d_l, e_s))
+        except Exception:
+          continue
+    if exp_dtes:
+      chosen_dte, chosen_exp_str = sorted(exp_dtes, key=lambda x: abs(x[0] - 75))[0]
+      _, puts_df = _fetch_option_chain_resilient("QQQ", chosen_exp_str)
+      if puts_df is not None and not puts_df.empty:
+        T_yr = max(chosen_dte / 365.0, 2.0 / 365.0)
+        k_low = qqq_px * 0.80
+        k_high = qqq_px * 0.96
+        sub_p = puts_df[(puts_df["strike"] >= k_low) & (puts_df["strike"] <= k_high)].sort_values("strike", ascending=False)
+        parsed_puts = []
+        for _, rw in sub_p.iterrows():
+          K = float(rw.get("strike", 0.0) or 0.0)
+          if K <= 0:
+            continue
+          m = _extract_contract_metrics(rw, qqq_px, K, T_yr, "PUT", rv30=max(vxn_val / 100.0, 0.22))
+          otm_pct = ((qqq_px - K) / qqq_px) * 100.0
+          parsed_puts.append((K, otm_pct, m))
+
+        # Long Put candidates: ~6% to 11% OTM
+        lp_pool = [x for x in parsed_puts if 5.5 <= x[1] <= 11.5]
+        if not lp_pool:
+          lp_pool = sorted(parsed_puts, key=lambda x: abs(x[1] - 8.0))[:4]
+        for K, otm_pct, m in sorted(lp_pool, key=lambda x: abs(x[1] - 8.0))[:4]:
+          cost_1 = m["Mid"] * 100.0
+          qty_sug = max(1, int(budget_2pct // max(cost_1, 1.0)))
+          # Estimate payout if QQQ drops 15% over 30d with IV +35%
+          T_crash = max((chosen_dte - min(30, chosen_dte - 5)) / 365.0, 1.0 / 365.0)
+          crash_iv = min(m["IV_Raw"] * 1.35, 1.20)
+          p_15 = _bs_greeks(qqq_px * 0.85, K, T_crash, r=0.045, sigma=crash_iv, opt_type="PUT")["price"]
+          mult_15 = round(p_15 / max(m["Mid"], 0.05), 1)
+          long_puts.append({
+            "Exp": chosen_exp_str, "DTE": chosen_dte, "Strike": round(K, 1),
+            "OTM_%": f"-{otm_pct:.1f}%", "Mid": m["Mid"], "Cost_1x": round(cost_1, 0),
+            "Qty_2%": qty_sug, "Total_Debit": round(qty_sug * cost_1, 0),
+            "Delta": m["Delta"], "IV_%": m["IV_Pct"],
+            "Est_If_QQQ_-15%": f"${p_15:.2f} ({mult_15:.1f}x)",
+            "Take_Profit_2x_5x": f"${m['Mid']*2:.2f} – ${m['Mid']*5:.2f}"
+          })
+
+        # Bear Put Spread candidates: Buy ~7-9% OTM, Sell ~14-17% OTM
+        long_leg_cands = sorted(parsed_puts, key=lambda x: abs(x[1] - 8.0))[:2]
+        short_leg_cands = sorted(parsed_puts, key=lambda x: abs(x[1] - 15.0))[:2]
+        for K_l, otm_l, m_l in long_leg_cands:
+          for K_s, otm_s, m_s in short_leg_cands:
+            if K_s >= K_l - 10.0:
+              continue
+            net_deb = max(m_l["Mid"] - m_s["Mid"], 0.15)
+            width = K_l - K_s
+            max_prof = max(width - net_deb, 0.05)
+            rr_sp = round(max_prof / net_deb, 2)
+            cost_1 = net_deb * 100.0
+            qty_sug = max(1, int(budget_2pct // max(cost_1, 1.0)))
+            bear_spreads.append({
+              "Exp": chosen_exp_str, "DTE": chosen_dte,
+              "Spread": f"Buy ${K_l:g}P / Sell ${K_s:g}P",
+              "Width": f"${width:g}", "Net_Debit": round(net_deb, 2),
+              "Cost_1x": round(cost_1, 0), "Qty_2%": qty_sug,
+              "Max_Profit_1x": round(max_prof * 100.0, 0),
+              "Max_RR": f"{rr_sp:.1f}x",
+              "Take_Profit_2x_3x": f"${net_deb*2:.2f} – ${min(width, net_deb*3):.2f}"
+            })
+  except Exception:
+    pass
+
+  return {
+    "qqq_px": qqq_px, "vxn": vxn_val, "vix": vix_val, "psq_px": psq_px,
+    "zone": zone, "zone_title": zone_title, "zone_action": zone_action,
+    "zone_bg": zone_bg, "zone_fg": zone_fg, "zone_bd": zone_bd,
+    "budget_2pct": budget_2pct, "budget_3pct": budget_3pct,
+    "psq_shares_3pct": max(1, int(budget_3pct // max(psq_px, 1.0))),
+    "exp": chosen_exp_str, "dte": chosen_dte,
+    "long_puts": long_puts, "bear_spreads": bear_spreads[:4]
+  }
+
+
+def render_qqq_vxn_hedge_panel():
+  h = _build_qqq_vxn_hedge_candidates(account_size=settings.get("account_size", 100000))
+  vxn = h["vxn"]
+  st.markdown(
+    f'<div style="background:{h["zone_bg"]};border:1px solid {h["zone_bd"]};color:{h["zone_fg"]};'
+    f'border-radius:8px;padding:11px 14px;margin:6px 0 10px 0;">'
+    f'<div style="font-size:0.74rem;font-weight:800;letter-spacing:0.05em;text-transform:uppercase;">'
+    f'LIVE VXN PUT INSURANCE GAUGE — QQQ ${h["qqq_px"]:,.2f} | VXN {vxn:.2f} | VIX {h["vix"]:.2f}</div>'
+    f'<div style="font-size:0.96rem;font-weight:800;margin-top:3px;">{h["zone_title"]}</div>'
+    f'<div style="font-size:0.82rem;margin-top:3px;">{h["zone_action"]}</div></div>',
+    unsafe_allow_html=True
+  )
+  zones_meta = [
+    ("CALM", "VXN < 22 (Calm)", "BUY LONG PUTS", "Insurance is cheap. Deploy 2%–3% into 60–90 DTE OTM QQQ Long Puts (~7%–10% OTM).", "#f0fdf4"),
+    ("UNEASY", "VXN 22–25 (Uneasy)", "BEAR PUT SPREAD / PSQ", "IV rising. Finance put cost with a 60–90 DTE Bear Put Spread or buy PSQ (-1x ETF).", "#fffbeb"),
+    ("STRESSED", "VXN 25–35 (Stressed)", "HOLD & SCALE OUT (2x–5x)", "Do NOT chase pricey puts. Hold active hedges and take partial profits at 2x–5x.", "#fff7ed"),
+    ("CRISIS", "VXN > 35 (Crisis)", "HARVEST INTO PANIC", "Buy nothing new. Sell remaining puts into extreme fear & prepare to buy leaders.", "#fef2f2")
+  ]
+  cards_g = []
+  for z_code, z_lbl, z_act, z_desc, z_bg in zones_meta:
+    act_cls = " vxn-zone-active" if h["zone"] == z_code else ""
+    now_tag = ' <span class="badge badge-tct-buy">NOW</span>' if h["zone"] == z_code else ""
+    cards_g.append(
+      f'<div class="vxn-zone-card{act_cls}" style="background:{z_bg};">'
+      f'<div style="font-weight:800;color:#0f291e;">{z_lbl}{now_tag}</div>'
+      f'<div style="font-weight:700;color:#b91c1c;margin:2px 0;">{z_act}</div>'
+      f'<div style="color:#334155;">{z_desc}</div></div>'
+    )
+  st.markdown(f'<div class="vxn-gauge-grid">{"".join(cards_g)}</div>', unsafe_allow_html=True)
+
+  if h["zone"] in ("STRESSED", "CRISIS"):
+    st.warning(
+      f"Timing Guard Active: VXN is {vxn:.2f} (above 25). Buying outright puts now means paying panic IV premiums. "
+      f"The 60–90 DTE QQQ contracts below are shown strictly as reference strikes to watch once VXN cools back below 22–25."
+    )
+
+  st.markdown(f"#### 1. QQQ Long Put Insurance (Best When VXN < 22 | 2% Budget = ${h['budget_2pct']:,.0f})")
+  if h["long_puts"]:
+    st.dataframe(pd.DataFrame(h["long_puts"]), use_container_width=True, hide_index=True)
+  else:
+    st.caption("Could not load QQQ 60–90 DTE put chain right now. Tap Scan Top 10 Now to retry.")
+
+  st.markdown(f"#### 2. QQQ Bear Put Spreads (Best When VXN 22–25 | Cuts Cost ~40%–50%)")
+  if h["bear_spreads"]:
+    st.dataframe(pd.DataFrame(h["bear_spreads"]), use_container_width=True, hide_index=True)
+  else:
+    st.caption("No QQQ bear put spread pairs loaded on this refresh.")
+
+  st.markdown(
+    f'<div class="stock-card">'
+    f'<b>3. Non-Options Alternative — PSQ (-1x Inverse Nasdaq-100 ETF):</b> '
+    f'Live Price <b class="num">${h["psq_px"]:,.2f}</b> | 3% Account Allocation (${h["budget_3pct"]:,.0f}) = '
+    f'<b class="num">{h["psq_shares_3pct"]} shares</b>. '
+    f'Click <a href="?inspect=PSQ" target="_self" class="ticker-link">PSQ</a> to view chart.'
+    f'</div>',
+    unsafe_allow_html=True
+  )
+
+  with st.expander("Plain-English Guide: Long Put vs. Bear Put Spread vs. PSQ vs. SQQQ (When to Buy & Sell)", expanded=True):
+    st.markdown(
+      "- **Long Put (`VXN < 22`, 60–90 DTE, ~7%–10% OTM):** Pure crash insurance. You pay a small fixed debit upfront (that debit is your maximum possible loss). If QQQ drops 10%–20%, you win twice: from the price drop *and* from rising fear (Implied Volatility spike), creating 3x–10x convexity.\n"
+      "- **Bear Put Spread (`VXN 22–25`, Buy ~8% OTM Put + Sell ~15% OTM Put):** Used when volatility starts creeping up and outright puts cost too much. Selling the further-OTM put collects credit that cuts your upfront cost roughly in half and cushions IV crush. The trade-off: your maximum profit is capped at the lower strike (`Width - Net Debit`).\n"
+      "- **`PSQ` (-1x Inverse Nasdaq ETF):** Moves roughly `+1%` for every `-1%` QQQ falls. Trades like a normal stock with **no expiration date**, no theta time decay, and no options spread approval needed — best simple hedge for 3%–5% of an account.\n"
+      "- **`SQQQ` (-3x Inverse Nasdaq ETF — Caution):** Moves `-3x` daily, **but resets every single day**. In a choppy, sideways market, `SQQQ` leaks value relentlessly even if QQQ finishes flat. Treat `SQQQ` strictly as a short multi-day tactical tool, never as a buy-and-hold quarterly hedge.\n"
+      "- **When to Sell / Harvest Hedges:** Never wait for expiration hoping for a bigger crash. Under `2x` gain: hold and let the insurance work. At **`2x–5x` gain** (or when **`VXN` spikes into 25–35+**): sell in pieces to lock in cash, and exit the final piece if `VXN > 35`."
+    )
+
+
 def render_options_cockpit_tab():
   st.markdown("<h1>Options Cockpit: Quantitative Presets & Active Ledger</h1>", unsafe_allow_html=True)
   if "Options Radar" not in watchlists or not isinstance(watchlists["Options Radar"], list):
@@ -2713,7 +2948,8 @@ def render_options_cockpit_tab():
           "2. Cheap Vol Directional (IV < RV)",
           "3. Unusual Volume / Smart Money",
           "4. Scenario Optimizer (Playbook Target)",
-          "5. Earnings Expected-Move Guard"
+          "5. Earnings Expected-Move Guard",
+          "6. Portfolio Hedge / Insurance (QQQ VXN)"
         ],
         index=0,
         label_visibility="collapsed"
@@ -2757,156 +2993,162 @@ def render_options_cockpit_tab():
     if manage_radar_list:
       render_watchlist_reorder_panel("Options Radar", key_prefix="opt_rad")
 
-    target_scan_syms = (
-      radar_syms if scan_universe_choice == "Options Radar"
-      else (active_wl_syms if scan_universe_choice == "Active Portfolio" else get_all_monitored_tickers()[:30])
-    )
-
-    need_opt_rescan = (
-      run_parallel_btn
-      or (st.session_state.opt_scan_results is None)
-      or (st.session_state.get("opt_scan_source_last", "") != scan_universe_choice)
-      or (not st.session_state.get("opt_scan_all_liquid"))
-    )
-    if need_opt_rescan:
+    if preset_filter.startswith("6."):
       if run_parallel_btn:
         st.session_state["opt_chain_cache"] = {}
-      with st.spinner(f"Scanning {len(target_scan_syms)} tickers across 5 quantitative presets..."):
-        scanned_rows, scanned_liquid, scan_meta = run_parallel_options_scanner(
-          target_scan_syms, stock_data_map, earnings_map, scenario_days=14, return_meta=True
-        )
-        st.session_state.opt_scan_results = scanned_rows
-        st.session_state.opt_scan_all_liquid = scanned_liquid
-        st.session_state.opt_scan_meta = scan_meta
-        st.session_state.opt_scan_source_last = scan_universe_choice
-        st.session_state.opt_scan_label = f"{scan_universe_choice} ({scan_meta['tickers_loaded']}/{scan_meta['tickers_total']} chains · {scan_meta['liquid_evaluated']} liquid contracts)"
-
-    raw_rows = st.session_state.opt_scan_results or []
-    all_liq_rows = st.session_state.get("opt_scan_all_liquid") or []
-    used_closest_fallback = False
-    filtered_rows = list(raw_rows)
-    if preset_filter.startswith("1."):
-      filtered_rows = [r for r in raw_rows if "LEAPS Stock Replacement" in r["Presets_List"]]
-      filtered_rows.sort(key=lambda x: x["AnnFin_%"])
-      if not filtered_rows and all_liq_rows:
-        used_closest_fallback = True
-        leaps_c = [r for r in all_liq_rows if r["Type"] == "CALL" and r["DTE"] >= 160 and r["Delta"] >= 0.70]
-        filtered_rows = sorted(leaps_c, key=lambda x: (abs(x["Delta"] - 0.87), x["AnnFin_%"]))[:12]
-    elif preset_filter.startswith("2."):
-      filtered_rows = [r for r in raw_rows if "Cheap Vol Directional (IV<RV)" in r["Presets_List"]]
-      filtered_rows.sort(key=lambda x: (x["IV/RV"], -x["Opt_RR"]))
-      if not filtered_rows and all_liq_rows:
-        used_closest_fallback = True
-        cv_c = [r for r in all_liq_rows if 10 <= r["DTE"] <= 75 and 0.35 <= abs(r["Delta"]) <= 0.75]
-        filtered_rows = sorted(cv_c, key=lambda x: (x["IV/RV"], -x["Opt_RR"]))[:12]
-    elif preset_filter.startswith("3."):
-      filtered_rows = [r for r in raw_rows if "Unusual Volume / Smart Money" in r["Presets_List"]]
-      filtered_rows.sort(key=lambda x: (-x["Vol/OI"], -x["Vol"]))
-      if not filtered_rows and all_liq_rows:
-        used_closest_fallback = True
-        filtered_rows = sorted(all_liq_rows, key=lambda x: (-x["Vol/OI"], -x["Vol"]))[:12]
-    elif preset_filter.startswith("4."):
-      filtered_rows = [r for r in raw_rows if "Scenario Optimizer" in r["Presets_List"]]
-      filtered_rows.sort(key=lambda x: (-x["Opt_RR"], -x["Proj_%"]))
-      if not filtered_rows and all_liq_rows:
-        used_closest_fallback = True
-        filtered_rows = sorted(all_liq_rows, key=lambda x: (-x["Opt_RR"], -x["Proj_%"]))[:12]
-    elif preset_filter.startswith("5."):
-      filtered_rows = [r for r in raw_rows if "Earnings Guard" in r["Presets_List"]]
-      filtered_rows.sort(key=lambda x: (x["DTE"], -x["IV_%"]))
-      if not filtered_rows and all_liq_rows:
-        eg_any = [r for r in all_liq_rows if str(r.get("Earn_Guard", "")).startswith("EARN")]
-        if eg_any:
-          used_closest_fallback = True
-          filtered_rows = sorted(eg_any, key=lambda x: (x["DTE"], -x["IV_%"]))[:12]
+      render_qqq_vxn_hedge_panel()
     else:
-      pool_src = raw_rows if raw_rows else all_liq_rows
-      if not raw_rows and all_liq_rows:
-        used_closest_fallback = True
-      sorted_all = sorted(pool_src, key=lambda x: -x["Rank_Score"])
-      dedup, seen_k = [], set()
-      for r in sorted_all:
-        k = (r["Ticker"], r["Type"], "LEAPS" if r["DTE"] >= 180 else "SHORT")
-        if k not in seen_k:
-          seen_k.add(k)
-          dedup.append(r)
-      filtered_rows = dedup[:10] if run_parallel_btn else dedup[:25]
-
-    st.caption(f"Source: {st.session_state.opt_scan_label} | Showing {len(filtered_rows)} ranked contracts (single-leg Calls & Puts only). Click any row to open its interactive P/L Scenario Curve & Log button.")
-    if used_closest_fallback and filtered_rows:
-      st.info("No exact strict preset matches on this session — showing the closest ranked liquid candidates for this preset.")
-
-    if filtered_rows:
-      disp_cols = [
-        "Ticker", "Preset", "Type", "Exp", "DTE", "Strike", "Mid", "Spread_%",
-        "Delta", "Theta/d", "IV_%", "RV30_%", "IV/RV", "Ext_%", "AnnFin_%",
-        "Vol", "OI", "Vol/OI", "Proj_%", "Opt_RR", "Earn_Guard"
-      ]
-      df_matrix = pd.DataFrame([{k: r[k] for k in disp_cols} for r in filtered_rows])
-      sel_event = st.dataframe(
-        df_matrix,
-        use_container_width=True,
-        hide_index=True,
-        on_select="rerun",
-        selection_mode="single-row",
-        key="opt_matrix_df"
+      target_scan_syms = (
+        radar_syms if scan_universe_choice == "Options Radar"
+        else (active_wl_syms if scan_universe_choice == "Active Portfolio" else get_all_monitored_tickers()[:30])
       )
-      sel_idx = sel_event.selection.rows[0] if (sel_event and sel_event.selection and sel_event.selection.rows) else 0
-      chosen_row = filtered_rows[min(sel_idx, len(filtered_rows) - 1)]
 
-      st.markdown("---")
-      sc_c1, sc_c2 = st.columns([2.2, 1.1])
-      with sc_c1:
-        render_option_scenario_pl_chart(chosen_row)
-      with sc_c2:
-        spr_ticket_txt = f'{chosen_row["Spread_%"]:.1f}%' if pd.notna(chosen_row["Spread_%"]) else "Off-Hrs"
-        st.markdown(
-          f'<div class="stock-card">'
-          f'<div style="font-size:0.70rem;font-weight:700;color:#c5a059;text-transform:uppercase;letter-spacing:0.06em;">SELECTED CONTRACT TICKET</div>'
-          f'<div style="font-size:1.05rem;font-weight:800;color:#0f291e;margin-top:3px;">'
-          f'<a href="?inspect={chosen_row["Ticker"]}" target="_self" class="ticker-link">{chosen_row["Ticker"]}</a> '
-          f'{chosen_row["Exp"]} ${chosen_row["Strike"]:g} {chosen_row["Type"]}</div>'
-          f'<div class="trade-ticket">'
-          f'<b>Mid:</b> ${chosen_row["Mid"]:.2f} (Bid ${chosen_row["Bid"]:.2f} / Ask ${chosen_row["Ask"]:.2f} | Spr {spr_ticket_txt})<br>'
-          f'<b>1x Cost:</b> ${chosen_row["Cost_1x"]:,.0f} | <b>BE:</b> ${chosen_row["BE"]:,.2f}<br>'
-          f'<b>Greeks:</b> Delta {chosen_row["Delta"]:.3f} | Gamma {chosen_row["Gamma"]:.4f}<br>'
-          f'<b>Theta:</b> ${chosen_row["Theta/d"]:.3f}/sh (${chosen_row["Theta/d"]*100:.1f}/d) | <b>Vega:</b> ${chosen_row["Vega"]:.2f}<br>'
-          f'<b>Vol Edge:</b> IV {chosen_row["IV_%"]:.1f}% vs 30D RV {chosen_row["RV30_%"]:.1f}% (Ratio {chosen_row["IV/RV"]:.2f})<br>'
-          f'<b>Scenario ({chosen_row["Hold_Days"]}d):</b> Target ${chosen_row["Target_S"]:.2f} -> Opt ${chosen_row["Proj_Opt"]:.2f} ({chosen_row["Proj_%"]:+.1f}%) | {chosen_row["Opt_RR"]:.2f}R ({chosen_row["vs_Shares"]:.1f}x vs Shares)<br>'
-          f'<b>Earnings Guard:</b> {chosen_row["Earn_Guard"]}'
-          f'</div></div>',
-          unsafe_allow_html=True
-        )
-        if st.button(f"Log {chosen_row['Ticker']} ${chosen_row['Strike']:g} {chosen_row['Type']} to Active Options", type="primary", use_container_width=True, key="log_sel_matrix_opt"):
-          new_opt = {
-            "id": f"{chosen_row['Ticker']}_{chosen_row['Type']}_{int(time.time())}",
-            "Ticker": chosen_row["Ticker"],
-            "Option_Type": chosen_row["Type"],
-            "Strategy": chosen_row["Preset"],
-            "Expiration": chosen_row["Exp"],
-            "Strike": float(chosen_row["Strike"]),
-            "Contracts": 1,
-            "Buy_Premium": float(chosen_row["Mid"]),
-            "Buy_Date": datetime.now().strftime("%Y-%m-%d"),
-            "Stock_Entry": float(chosen_row["Stock_Px"]),
-            "Stock_Stop": float(chosen_row["Stop_S"]),
-            "Stock_Target": float(chosen_row["Target_S"]),
-            "Option_Stop": float(chosen_row["Stop_Opt"]),
-            "Option_Target": float(chosen_row["Proj_Opt"]),
-            "HalfSold": False,
-            "Remarks": f"{chosen_row['Preset']} | {chosen_row['Delta']:.2f}D | IV/RV {chosen_row['IV/RV']:.2f}"
-          }
-          options_positions.append(new_opt)
-          sync_file_to_github(options_positions, OPTIONS_POSITIONS_FILE)
-          log_options_ledger_entry("BUY OPEN", chosen_row["Ticker"], chosen_row["Type"], chosen_row["Exp"], chosen_row["Strike"], 1, chosen_row["Mid"], chosen_row["Mid"], 0.0, 0.0, chosen_row["Stop_Opt"], chosen_row["Stop_S"], new_opt["Remarks"])
-          st.success(f"Logged {chosen_row['Ticker']} {chosen_row['Exp']} ${chosen_row['Strike']:g} {chosen_row['Type']}.")
-          st.rerun()
-    else:
-      s_meta = st.session_state.get("opt_scan_meta") or {}
-      if s_meta.get("tickers_loaded", 0) == 0:
-        st.warning("Option chains could not be fetched from Yahoo right now (temporary rate limit or off-hours feed gap). Tap Scan Top 10 Now to retry.")
+      need_opt_rescan = (
+        run_parallel_btn
+        or (st.session_state.opt_scan_results is None)
+        or (st.session_state.get("opt_scan_source_last", "") != scan_universe_choice)
+        or (not st.session_state.get("opt_scan_all_liquid"))
+      )
+      if need_opt_rescan:
+        if run_parallel_btn:
+          st.session_state["opt_chain_cache"] = {}
+        with st.spinner(f"Scanning {len(target_scan_syms)} tickers across 5 quantitative presets..."):
+          scanned_rows, scanned_liquid, scan_meta = run_parallel_options_scanner(
+            target_scan_syms, stock_data_map, earnings_map, scenario_days=14, return_meta=True
+          )
+          st.session_state.opt_scan_results = scanned_rows
+          st.session_state.opt_scan_all_liquid = scanned_liquid
+          st.session_state.opt_scan_meta = scan_meta
+          st.session_state.opt_scan_source_last = scan_universe_choice
+          st.session_state.opt_scan_label = f"{scan_universe_choice} ({scan_meta['tickers_loaded']}/{scan_meta['tickers_total']} chains · {scan_meta['liquid_evaluated']} liquid contracts)"
+
+      raw_rows = st.session_state.opt_scan_results or []
+      all_liq_rows = st.session_state.get("opt_scan_all_liquid") or []
+      used_closest_fallback = False
+      filtered_rows = list(raw_rows)
+      if preset_filter.startswith("1."):
+        filtered_rows = [r for r in raw_rows if "LEAPS Stock Replacement" in r["Presets_List"]]
+        filtered_rows.sort(key=lambda x: x["AnnFin_%"])
+        if not filtered_rows and all_liq_rows:
+          used_closest_fallback = True
+          leaps_c = [r for r in all_liq_rows if r["Type"] == "CALL" and r["DTE"] >= 160 and r["Delta"] >= 0.70]
+          filtered_rows = sorted(leaps_c, key=lambda x: (abs(x["Delta"] - 0.87), x["AnnFin_%"]))[:12]
+      elif preset_filter.startswith("2."):
+        filtered_rows = [r for r in raw_rows if "Cheap Vol Directional (IV<RV)" in r["Presets_List"]]
+        filtered_rows.sort(key=lambda x: (x["IV/RV"], -x["Opt_RR"]))
+        if not filtered_rows and all_liq_rows:
+          used_closest_fallback = True
+          cv_c = [r for r in all_liq_rows if 10 <= r["DTE"] <= 75 and 0.35 <= abs(r["Delta"]) <= 0.75]
+          filtered_rows = sorted(cv_c, key=lambda x: (x["IV/RV"], -x["Opt_RR"]))[:12]
+      elif preset_filter.startswith("3."):
+        filtered_rows = [r for r in raw_rows if "Unusual Volume / Smart Money" in r["Presets_List"]]
+        filtered_rows.sort(key=lambda x: (-x["Vol/OI"], -x["Vol"]))
+        if not filtered_rows and all_liq_rows:
+          used_closest_fallback = True
+          filtered_rows = sorted(all_liq_rows, key=lambda x: (-x["Vol/OI"], -x["Vol"]))[:12]
+      elif preset_filter.startswith("4."):
+        filtered_rows = [r for r in raw_rows if "Scenario Optimizer" in r["Presets_List"]]
+        filtered_rows.sort(key=lambda x: (-x["Opt_RR"], -x["Proj_%"]))
+        if not filtered_rows and all_liq_rows:
+          used_closest_fallback = True
+          filtered_rows = sorted(all_liq_rows, key=lambda x: (-x["Opt_RR"], -x["Proj_%"]))[:12]
+      elif preset_filter.startswith("5."):
+        filtered_rows = [r for r in raw_rows if "Earnings Guard" in r["Presets_List"]]
+        filtered_rows.sort(key=lambda x: (x["DTE"], -x["IV_%"]))
+        if not filtered_rows and all_liq_rows:
+          eg_any = [r for r in all_liq_rows if str(r.get("Earn_Guard", "")).startswith("EARN")]
+          if eg_any:
+            used_closest_fallback = True
+            filtered_rows = sorted(eg_any, key=lambda x: (x["DTE"], -x["IV_%"]))[:12]
       else:
-        st.info("No contracts matched that filter (for Earnings Guard, this means none of the scanned tickers have earnings within these expirations). Switch preset or open Tab 2.")
+        pool_src = raw_rows if raw_rows else all_liq_rows
+        if not raw_rows and all_liq_rows:
+          used_closest_fallback = True
+        sorted_all = sorted(pool_src, key=lambda x: -x["Rank_Score"])
+        dedup, seen_k = [], set()
+        for r in sorted_all:
+          k = (r["Ticker"], r["Type"], "LEAPS" if r["DTE"] >= 180 else "SHORT")
+          if k not in seen_k:
+            seen_k.add(k)
+            dedup.append(r)
+        filtered_rows = dedup[:10] if run_parallel_btn else dedup[:25]
+
+      st.caption(f"Source: {st.session_state.opt_scan_label} | Showing {len(filtered_rows)} ranked contracts (single-leg Calls & Puts only). Click any row to open its interactive P/L Scenario Curve & Log button.")
+      if used_closest_fallback and filtered_rows:
+        st.info("No exact strict preset matches on this session — showing the closest ranked liquid candidates for this preset.")
+
+      if filtered_rows:
+        disp_cols = [
+          "Ticker", "Preset", "Type", "Exp", "DTE", "Strike", "Mid", "Spread_%",
+          "Delta", "Theta/d", "IV_%", "RV30_%", "IV/RV", "Ext_%", "AnnFin_%",
+          "Vol", "OI", "Vol/OI", "Proj_%", "Opt_RR", "Earn_Guard"
+        ]
+        df_matrix = pd.DataFrame([{k: r[k] for k in disp_cols} for r in filtered_rows])
+        sel_event = st.dataframe(
+          df_matrix,
+          use_container_width=True,
+          hide_index=True,
+          on_select="rerun",
+          selection_mode="single-row",
+          key="opt_matrix_df"
+        )
+        sel_idx = sel_event.selection.rows[0] if (sel_event and sel_event.selection and sel_event.selection.rows) else 0
+        chosen_row = filtered_rows[min(sel_idx, len(filtered_rows) - 1)]
+
+        st.markdown("---")
+        sc_c1, sc_c2 = st.columns([2.2, 1.1])
+        with sc_c1:
+          render_option_scenario_pl_chart(chosen_row)
+        with sc_c2:
+          spr_ticket_txt = f'{chosen_row["Spread_%"]:.1f}%' if pd.notna(chosen_row["Spread_%"]) else "Off-Hrs"
+          st.markdown(
+            f'<div class="stock-card">'
+            f'<div style="font-size:0.70rem;font-weight:700;color:#c5a059;text-transform:uppercase;letter-spacing:0.06em;">SELECTED CONTRACT TICKET</div>'
+            f'<div style="font-size:1.05rem;font-weight:800;color:#0f291e;margin-top:3px;">'
+            f'<a href="?inspect={chosen_row["Ticker"]}" target="_self" class="ticker-link">{chosen_row["Ticker"]}</a> '
+            f'{chosen_row["Exp"]} ${chosen_row["Strike"]:g} {chosen_row["Type"]}</div>'
+            f'<div class="trade-ticket">'
+            f'<b>Mid:</b> ${chosen_row["Mid"]:.2f} (Bid ${chosen_row["Bid"]:.2f} / Ask ${chosen_row["Ask"]:.2f} | Spr {spr_ticket_txt})<br>'
+            f'<b>1x Cost:</b> ${chosen_row["Cost_1x"]:,.0f} | <b>BE:</b> ${chosen_row["BE"]:,.2f}<br>'
+            f'<b>Greeks:</b> Delta {chosen_row["Delta"]:.3f} | Gamma {chosen_row["Gamma"]:.4f}<br>'
+            f'<b>Theta:</b> ${chosen_row["Theta/d"]:.3f}/sh (${chosen_row["Theta/d"]*100:.1f}/d) | <b>Vega:</b> ${chosen_row["Vega"]:.2f}<br>'
+            f'<b>Vol Edge:</b> IV {chosen_row["IV_%"]:.1f}% vs 30D RV {chosen_row["RV30_%"]:.1f}% (Ratio {chosen_row["IV/RV"]:.2f})<br>'
+            f'<b>Scenario ({chosen_row["Hold_Days"]}d):</b> Target ${chosen_row["Target_S"]:.2f} -> Opt ${chosen_row["Proj_Opt"]:.2f} ({chosen_row["Proj_%"]:+.1f}%) | {chosen_row["Opt_RR"]:.2f}R ({chosen_row["vs_Shares"]:.1f}x vs Shares)<br>'
+            f'<b>Earnings Guard:</b> {chosen_row["Earn_Guard"]}'
+            f'</div></div>',
+            unsafe_allow_html=True
+          )
+          if st.button(f"Log {chosen_row['Ticker']} ${chosen_row['Strike']:g} {chosen_row['Type']} to Active Options", type="primary", use_container_width=True, key="log_sel_matrix_opt"):
+            new_opt = {
+              "id": f"{chosen_row['Ticker']}_{chosen_row['Type']}_{int(time.time())}",
+              "Ticker": chosen_row["Ticker"],
+              "Option_Type": chosen_row["Type"],
+              "Strategy": chosen_row["Preset"],
+              "Expiration": chosen_row["Exp"],
+              "Strike": float(chosen_row["Strike"]),
+              "Contracts": 1,
+              "Buy_Premium": float(chosen_row["Mid"]),
+              "Buy_Date": datetime.now().strftime("%Y-%m-%d"),
+              "Stock_Entry": float(chosen_row["Stock_Px"]),
+              "Stock_Stop": float(chosen_row["Stop_S"]),
+              "Stock_Target": float(chosen_row["Target_S"]),
+              "Option_Stop": float(chosen_row["Stop_Opt"]),
+              "Option_Target": float(chosen_row["Proj_Opt"]),
+              "HalfSold": False,
+              "Remarks": f"{chosen_row['Preset']} | {chosen_row['Delta']:.2f}D | IV/RV {chosen_row['IV/RV']:.2f}"
+            }
+            options_positions.append(new_opt)
+            sync_file_to_github(options_positions, OPTIONS_POSITIONS_FILE)
+            log_options_ledger_entry("BUY OPEN", chosen_row["Ticker"], chosen_row["Type"], chosen_row["Exp"], chosen_row["Strike"], 1, chosen_row["Mid"], chosen_row["Mid"], 0.0, 0.0, chosen_row["Stop_Opt"], chosen_row["Stop_S"], new_opt["Remarks"])
+            st.success(f"Logged {chosen_row['Ticker']} {chosen_row['Exp']} ${chosen_row['Strike']:g} {chosen_row['Type']}.")
+            st.rerun()
+      else:
+        s_meta = st.session_state.get("opt_scan_meta") or {}
+        if s_meta.get("tickers_loaded", 0) == 0:
+          st.warning("Option chains could not be fetched from Yahoo right now (temporary rate limit or off-hours feed gap). Tap Scan Top 10 Now to retry.")
+        else:
+          st.info("No contracts matched that filter (for Earnings Guard, this means none of the scanned tickers have earnings within these expirations). Switch preset or open Tab 2.")
+
 
   with opt_tab2:
     st.markdown("### Stock Scenario Optimizer (Rank Best Strike & Expiry for Your Price Target)")
@@ -3345,12 +3587,13 @@ def fetch_sds_latest_videos():
   return sorted(merged, key=lambda x: str(x.get("date", "")), reverse=True)[:6]
 
 
-# --- LIVE 24H MACRO & REGIME ENGINE (10-CARD SINGLE ROW VIA LIGHTWEIGHT YAHOO V8 CHART API) ---
+# --- LIVE 24H MACRO & REGIME ENGINE (11-CARD SINGLE ROW WITH VXN NEXT TO VIX) ---
 MACRO_SYMBOLS = {
   "S&P Fut": "ES=F",
   "Dow Fut": "YM=F",
   "Nasdaq Fut": "NQ=F",
   "VIX": "^VIX",
+  "VXN": "^VXN",
   "Gold": "GC=F",
   "Silver": "SI=F",
   "DXY": "DX-Y.NYB",
@@ -3358,6 +3601,19 @@ MACRO_SYMBOLS = {
   "BTC": "BTC-USD",
   "ETH": "ETH-USD"
 }
+
+ASIA_EUROPE_MARKETS = [
+  {"region": "Asia", "name": "Hong Kong / China", "index": "^HSI", "index_lbl": "Hang Seng", "etf": "FXI", "alt_etf": "EWH", "fx": "CNY=X", "fx_lbl": "USD/CNY", "put_liq": "High (FXI) / Mod (EWH)"},
+  {"region": "Asia", "name": "Japan", "index": "^N225", "index_lbl": "Nikkei 225", "etf": "EWJ", "alt_etf": "", "fx": "JPY=X", "fx_lbl": "USD/JPY", "put_liq": "High"},
+  {"region": "Asia", "name": "South Korea", "index": "^KS11", "index_lbl": "KOSPI", "etf": "EWY", "alt_etf": "", "fx": "KRW=X", "fx_lbl": "USD/KRW", "put_liq": "High"},
+  {"region": "Asia", "name": "Taiwan", "index": "^TWII", "index_lbl": "TAIEX", "etf": "EWT", "alt_etf": "", "fx": "TWD=X", "fx_lbl": "USD/TWD", "put_liq": "High"},
+  {"region": "Asia", "name": "India", "index": "^NSEI", "index_lbl": "Nifty 50", "etf": "INDA", "alt_etf": "", "fx": "INR=X", "fx_lbl": "USD/INR", "put_liq": "High"},
+  {"region": "Asia", "name": "Indonesia", "index": "^JKSE", "index_lbl": "IDX Composite", "etf": "EIDO", "alt_etf": "", "fx": "IDR=X", "fx_lbl": "USD/IDR", "put_liq": "Thin — Check Spreads"},
+  {"region": "Asia", "name": "Thailand", "index": "^SET.BK", "index_lbl": "SET Index", "etf": "THD", "alt_etf": "", "fx": "THB=X", "fx_lbl": "USD/THB", "put_liq": "Thin — Check Spreads"},
+  {"region": "Asia", "name": "Vietnam", "index": "VNM", "index_lbl": "Vietnam ETF", "etf": "VNM", "alt_etf": "", "fx": "VND=X", "fx_lbl": "USD/VND", "put_liq": "Thin — Check Spreads"},
+  {"region": "Europe", "name": "Europe (Euro Stoxx / DAX)", "index": "^STOXX50E", "index_lbl": "Euro Stoxx 50", "etf": "FEZ", "alt_etf": "VGK", "fx": "EURUSD=X", "fx_lbl": "EUR/USD", "put_liq": "High (FEZ / VGK)"}
+]
+LIQUID_INTL_PUT_ETFS = ["EWY", "EWJ", "EWT", "INDA", "FXI", "EWH", "FEZ", "VGK"]
 
 
 def _fetch_yf_v8_chart_quote(sym):
@@ -3428,17 +3684,103 @@ def fetch_v8_quotes_batch(tickers_tuple, refresh_bucket=0):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def _fetch_sp500_regime_ema_cached():
+  """Fetches 1Y daily stats for S&P 500 (^GSPC) and QQQ to determine Weinstein 4-Stage Cycle."""
   try:
-    sp = yf.Ticker("^GSPC").history(period="3mo", interval="1d").dropna(subset=["Close"])
+    df_idx = yf.download(["^GSPC", "QQQ"], period="1y", interval="1d", group_by="ticker", progress=False)
+    sp = _extract_ticker_df(df_idx, "^GSPC", 2).dropna(subset=["Close"])
+    qqq = _extract_ticker_df(df_idx, "QQQ", 2).dropna(subset=["Close"])
     if len(sp) >= 50:
-      return (
-        float(sp["Close"].iloc[-1]),
-        float(sp["Close"].ewm(span=20, adjust=False).mean().iloc[-1]),
-        float(sp["Close"].ewm(span=50, adjust=False).mean().iloc[-1])
-      )
+      sp_c = float(sp["Close"].iloc[-1])
+      sp_ema20 = float(sp["Close"].ewm(span=20, adjust=False).mean().iloc[-1])
+      sp_ema50 = float(sp["Close"].ewm(span=50, adjust=False).mean().iloc[-1])
+      sp_sma150_s = sp["Close"].rolling(150, min_periods=20).mean()
+      sp_sma150 = float(sp_sma150_s.iloc[-1])
+      sp_sma150_20d = float(sp_sma150_s.iloc[-20]) if len(sp_sma150_s) >= 20 else sp_sma150
+      sp_ema200 = float(sp["Close"].ewm(span=200, adjust=False).mean().iloc[-1])
+      q_c = float(qqq["Close"].iloc[-1]) if not qqq.empty else 0.0
+      q_ema50 = float(qqq["Close"].ewm(span=50, adjust=False).mean().iloc[-1]) if len(qqq) >= 20 else 0.0
+      q_sma150 = float(qqq["Close"].rolling(150, min_periods=20).mean().iloc[-1]) if len(qqq) >= 20 else 0.0
+      q_ema200 = float(qqq["Close"].ewm(span=200, adjust=False).mean().iloc[-1]) if len(qqq) >= 20 else 0.0
+      return {
+        "sp_c": sp_c, "sp_ema20": sp_ema20, "sp_ema50": sp_ema50,
+        "sp_sma150": sp_sma150, "sp_sma150_rising": (sp_sma150 >= sp_sma150_20d * 0.999),
+        "sp_ema200": sp_ema200,
+        "q_c": q_c, "q_ema50": q_ema50, "q_sma150": q_sma150, "q_ema200": q_ema200
+      }
   except Exception:
     pass
   return None
+
+
+def classify_weinstein_and_contrarian_regime(sp_stats, vix_c, vxn_c):
+  """Separates Weinstein Market Cycle Stage (Stage 1-4) from Buffett/Ryan Contrarian Fear/Greed Sentiment."""
+  stage_label = "STAGE 2 BULL UPTREND"
+  stage_detail = "S&P 500 > 50/150-MA"
+  stage_num = 2
+  if sp_stats:
+    sp_c = sp_stats["sp_c"]
+    sp_ema20 = sp_stats["sp_ema20"]
+    sp_ema50 = sp_stats["sp_ema50"]
+    sp_sma150 = sp_stats["sp_sma150"]
+    sp_rising = sp_stats["sp_sma150_rising"]
+    q_c = sp_stats.get("q_c", 0.0)
+    q_ema50 = sp_stats.get("q_ema50", 0.0)
+    q_ema200 = sp_stats.get("q_ema200", 0.0)
+    qqq_weak = (q_c > 0 and q_ema50 > 0 and q_c < q_ema50 and (q_ema200 <= 0 or q_c < q_ema200))
+
+    if sp_c > sp_sma150 and sp_c > sp_ema50 and sp_rising and not qqq_weak:
+      stage_num = 2
+      if sp_c > sp_ema20:
+        stage_label = "STAGE 2 BULL (MID/STRONG)"
+        stage_detail = "S&P & QQQ > 50/150-MA"
+      else:
+        stage_label = "STAGE 2 BULL (PULLBACK)"
+        stage_detail = "S&P > 50/150-MA, Digesting"
+    elif (sp_c < sp_sma150 and sp_c < sp_ema50) or (sp_c < sp_ema50 and qqq_weak):
+      stage_num = 4
+      stage_label = "STAGE 4 CORRECTION / DOWNTREND"
+      stage_detail = "Below 50-MA & 150/200-MA"
+    elif sp_c < sp_ema50 or qqq_weak:
+      stage_num = 3
+      stage_label = "STAGE 3–4 TOPPING / CORRECTION"
+      stage_detail = "QQQ/S&P Below 50-MA"
+    elif not sp_rising and abs(sp_c - sp_sma150) / max(sp_sma150, 1.0) <= 0.03:
+      stage_num = 1
+      stage_label = "STAGE 1 BASING"
+      stage_detail = "Coiling Near Flat 150-MA"
+    else:
+      stage_num = 3
+      stage_label = "STAGE 3 DISTRIBUTION / CHOP"
+      stage_detail = "Wide Swings Near 50-MA"
+
+  # Contrarian Sentiment Overlay (Buffett / Ryan VIX & VXN)
+  if vix_c >= 32.0 or vxn_c >= 35.0:
+    sent_label = f"EXTREME PANIC (VIX {vix_c:.1f} · VXN {vxn_c:.1f})"
+    action_hint = "Contrarian Peak Opportunity — Harvest remaining puts & scale selectively into leaders/LEAPS; do NOT buy overpriced puts."
+    bg, border, color = "#ecfdf5", "#10b981", "#065f46"
+  elif vix_c >= 25.0 or vxn_c >= 25.0:
+    sent_label = f"HIGH FEAR — CONTRARIAN BUY WATCH (VIX {vix_c:.1f} · VXN {vxn_c:.1f})"
+    action_hint = "Scale selectively into quality leaders holding support & harvest hedges (2x–5x); do NOT buy expensive puts here (wait for VXN < 22)."
+    bg, border, color = "#fef3c7", "#f59e0b", "#78350f"
+  elif vix_c < 16.0 or vxn_c < 22.0:
+    sent_label = f"GREED / COMPLACENCY (VIX {vix_c:.1f} · VXN {vxn_c:.1f})"
+    action_hint = "Insurance is CHEAP — Trim extended winners & BUY 60–90 DTE QQQ Put Insurance (Options Preset 6)."
+    bg, border, color = "#eff6ff", "#60a5fa", "#1e3a8a"
+  else:
+    sent_label = f"NEUTRAL / UNEASY (VIX {vix_c:.1f} · VXN {vxn_c:.1f})"
+    action_hint = "Standard 8-Playbook execution; use QQQ Bear Put Spreads or PSQ if adding downside insurance."
+    bg, border, color = "#dcfce7", "#86efac", "#14532d"
+
+  return {
+    "label": f"CYCLE: {stage_label} ({stage_detail})  |  SENTIMENT: {sent_label} — {action_hint}",
+    "stage_label": stage_label,
+    "stage_num": stage_num,
+    "sent_label": sent_label,
+    "action_hint": action_hint,
+    "vix": vix_c,
+    "vxn": vxn_c,
+    "bg": bg, "border": border, "color": color
+  }
 
 
 @st.cache_data(ttl=45, show_spinner=False)
@@ -3451,30 +3793,210 @@ def fetch_macro_and_regime(refresh_bucket=0):
     if q is not None:
       out[name] = (q["Price"], q["Change"], q["Change_Pct"])
 
-  regime = {
-    "label": "MARKET REGIME: BULLISH — S&P 500 Holding Trend | Favorable for New Setups",
-    "bg": "#dcfce7", "border": "#86efac", "color": "#14532d"
-  }
+  vix_c = out.get("VIX", (18.0, 0.0, 0.0))[0]
+  vxn_c = out.get("VXN", (24.0, 0.0, 0.0))[0]
   sp_stats = _fetch_sp500_regime_ema_cached()
-  if sp_stats is not None:
-    sp_c, sp_ema20, sp_ema50 = sp_stats
-    vix_c = out.get("VIX", (18.0, 0.0, 0.0))[0]
-    if sp_c > sp_ema50 and sp_c > sp_ema20 and vix_c < 21.0:
-      regime = {
-        "label": f"MARKET REGIME: BULLISH (S&P 500 > 20 & 50 EMA | VIX {vix_c:.1f}) — Green Light for Stage 2, Swing & Momentum Buys",
-        "bg": "#dcfce7", "border": "#86efac", "color": "#14532d"
-      }
-    elif sp_c < sp_ema50 or vix_c >= 25.0:
-      regime = {
-        "label": f"MARKET REGIME: RISK-OFF (S&P < 50 EMA or VIX {vix_c:.1f}) — Protect Capital, Avoid Aggressive Longs",
-        "bg": "#fee2e2", "border": "#fca5a5", "color": "#7f1d1d"
-      }
-    else:
-      regime = {
-        "label": f"MARKET REGIME: CHOPPY / CAUTION (S&P Consolidating | VIX {vix_c:.1f}) — Selective 20-EMA Pullbacks & TCT Boxes Only",
-        "bg": "#fef9c3", "border": "#fde047", "color": "#713f12"
-      }
+  regime = classify_weinstein_and_contrarian_regime(sp_stats, vix_c, vxn_c)
   return out, regime
+
+
+def classify_intl_put_signal(etf_rec):
+  """Evaluates a country ETF's chart for Put Entry timing (prevents chasing oversold bounces)."""
+  if not etf_rec:
+    return "DATA PENDING", "badge-rs-lag", "Check chart manually"
+  px = float(etf_rec["Price"])
+  ema20 = float(etf_rec["EMA20_Val"])
+  ema50 = float(etf_rec["EMA50_Val"])
+  sma150 = float(etf_rec["SMA150_Val"])
+  rsi2 = float(etf_rec.get("RSI2", 50.0))
+  rsi14 = float(etf_rec.get("RSI", 50.0))
+  if px < ema50 and px < sma150:
+    if rsi2 <= 15.0 or rsi14 <= 28.0:
+      return "OVERSOLD — WAIT FOR BOUNCE", "badge-tct-watch", f"Stage 4 but stretched (RSI2={rsi2:.0f}). Wait for relief bounce toward 20-EMA (${ema20:.2f}) before buying puts."
+    if abs(px - ema20) / max(ema20, 0.01) <= 0.03:
+      return "PUT TRIGGER: 20-EMA REJECT", "badge-tct-sell", f"Stage 4 downtrend rejecting 20-EMA (${ema20:.2f}). Clean 1–3M put entry; invalidate above ${ema20*1.02:.2f}."
+    return "STAGE 4 DOWNTREND (PUT WATCH)", "badge-tct-sell", f"Below 50-EMA (${ema50:.2f}) & 150-SMA (${sma150:.2f}). Prefer puts on weak rallies toward ${ema20:.2f}."
+  if px < ema50:
+    if rsi2 <= 15.0:
+      return "OVERSOLD — DO NOT CHASE PUTS", "badge-tct-watch", f"Below 50-EMA (${ema50:.2f}) but short-term oversold (RSI2={rsi2:.0f}). Wait for bounce."
+    return "PUT WATCH: BELOW 50-EMA", "badge-caution", f"Lost 50-EMA (${ema50:.2f}). Watch for break under 150-SMA (${sma150:.2f}) to confirm Stage 4 puts."
+  return "RESILIENT / ABOVE 50-MA", "badge-trend", f"Holding above 50-EMA (${ema50:.2f}) — avoid buying puts here."
+
+
+def evaluate_live_alerts(macro_data, regime_info, stock_records=None, earnings_map=None, intl_etf_records=None):
+  """Evaluates live Macro, Volatility, Commodities, Earnings, Portfolio & Asia/Europe Put alerts + Trade Ideas."""
+  alerts = []
+  trade_ideas = []
+  stock_records = stock_records or {}
+  earnings_map = earnings_map or {}
+  intl_etf_records = intl_etf_records or {}
+
+  vix = float(macro_data.get("VIX", (0.0, 0.0, 0.0))[0])
+  vxn = float(macro_data.get("VXN", (0.0, 0.0, 0.0))[0])
+  gold = float(macro_data.get("Gold", (0.0, 0.0, 0.0))[0])
+  silver = float(macro_data.get("Silver", (0.0, 0.0, 0.0))[0])
+  dxy = float(macro_data.get("DXY", (0.0, 0.0, 0.0))[0])
+
+  # 1. Volatility & VXN Put Insurance Alerts
+  if vxn > 0:
+    if vxn < 22.0:
+      alerts.append({
+        "level": "OPP", "tag": "VXN PUT BUY ZONE",
+        "title": f"VXN at {vxn:.2f} (< 22 Calm) — Buy Cheap QQQ Put Insurance",
+        "detail": "Volatility is cheap. Open Options -> Preset 6 (Portfolio Hedge) to deploy 2%–3% into 60–90 DTE OTM QQQ Long Puts."
+      })
+      trade_ideas.append({
+        "Asset": "QQQ", "Setup": "Hedge Long Put (VXN < 22)", "Price": "Check Preset 6",
+        "Trigger": "60–90 DTE ~8% OTM Put", "Stop / Max Risk": "2%–3% Account Debit",
+        "Target": "2x–5x on VXN Spike", "Rationale": f"VXN {vxn:.1f} in Calm Buy Zone"
+      })
+    elif vxn < 25.0:
+      alerts.append({
+        "level": "WATCH", "tag": "VXN UNEASY (22–25)",
+        "title": f"VXN at {vxn:.2f} (Uneasy Zone) — Use Bear Put Spreads or PSQ",
+        "detail": "Outright puts are pricier. If adding protection, use 60–90 DTE QQQ Bear Put Spreads or PSQ (-1x ETF) in Options Preset 6."
+      })
+    elif vxn >= 35.0:
+      alerts.append({
+        "level": "CRIT", "tag": "VXN EXTREME PANIC",
+        "title": f"VXN at {vxn:.2f} (> 35 Crisis) — Harvest Hedges & Hunt Contrarian Buys",
+        "detail": "Peak panic pricing. Do NOT buy overpriced puts. Monetize remaining hedges and scale into top Stage 2 / support leaders."
+      })
+    elif vxn >= 30.0:
+      alerts.append({
+        "level": "OPP", "tag": "VXN FEAR > 30",
+        "title": f"VXN at {vxn:.2f} (Stressed Fear) — Contrarian Buy Watch & Partial Hedge Harvest",
+        "detail": "High fear favors scaling selectively into leaders holding support and taking 2x–5x profits on existing puts. Avoid buying new puts."
+      })
+
+  if vix >= 25.0:
+    alerts.append({
+      "level": "OPP", "tag": "VIX >= 25 FEAR",
+      "title": f"VIX at {vix:.2f} (>= 25) — Buffett / Ryan Contrarian Accumulation Window",
+      "detail": "Elevated market fear. Look for quality leaders holding rising support or Stage 2 Higher Lows rather than panic selling."
+    })
+
+  # 2. Gold, Silver & Dot-Com -> Gold Breakout Watch Alerts
+  if gold > 0:
+    if 3420.0 <= gold <= 3560.0:
+      alerts.append({
+        "level": "OPP", "tag": "GOLD FLOOR SUPPORT",
+        "title": f"Gold at ${gold:,.1f} — Testing Major $3,450–$3,500 Support Floor",
+        "detail": "Potential contrarian buy zone if daily closes hold above $3,450. Watch GLD / GC=F for bounce toward $3,690–$3,850."
+      })
+      trade_ideas.append({
+        "Asset": "GLD / GC=F", "Setup": "Support Bounce Buy", "Price": f"${gold:,.1f}",
+        "Trigger": "Hold > $3,500", "Stop / Max Risk": "Close < $3,440",
+        "Target": "$3,690 / $3,850", "Rationale": "Major $3,450–$3,500 support shelf"
+      })
+    elif gold >= 3690.0:
+      alerts.append({
+        "level": "OPP", "tag": "GOLD BREAKOUT",
+        "title": f"Gold at ${gold:,.1f} — Breaking Overhead Resistance ($3,690+)",
+        "detail": "Dot-Com -> Gold Breakout pillar firing. Check DXY (<103.5) and FedWatch for multi-quarter breakout confirmation toward $3,850–$4,000."
+      })
+      trade_ideas.append({
+        "Asset": "GLD / GC=F", "Setup": "Gold Breakout Long", "Price": f"${gold:,.1f}",
+        "Trigger": "Above $3,690", "Stop / Max Risk": "$3,560",
+        "Target": "$3,850 / $4,000", "Rationale": "Overhead resistance breakout"
+      })
+
+  if silver > 0:
+    if 38.5 <= silver <= 41.8:
+      alerts.append({
+        "level": "WATCH", "tag": "SILVER $40 WATCH",
+        "title": f"Silver at ${silver:,.2f} — Testing Major $40.00 Support Shelf",
+        "detail": "Wait for a sharp reversal wick off $40 or reclaim of $43–$45 before entering SLV; a clean break below $40 warns of further downside."
+      })
+    elif silver >= 45.0:
+      alerts.append({
+        "level": "OPP", "tag": "SILVER RECLAIM $45",
+        "title": f"Silver at ${silver:,.2f} — Reclaimed Former $45 Support",
+        "detail": "Bullish structural reclaim in SLV / SI=F."
+      })
+
+  if 0 < dxy <= 103.50:
+    alerts.append({
+      "level": "OPP", "tag": "DXY BREAKDOWN",
+      "title": f"US Dollar Index (DXY) at {dxy:.2f} (<= 103.50) — Tailwind for Gold & Commodities",
+      "detail": "Weakening USD relieves pressure on Gold, Silver, Copper, and emerging markets (Dot-Com -> Gold Pillar #2)."
+    })
+
+  # 3. Open Position Rule Alerts
+  for p in positions:
+    sym = p["Ticker"]
+    if sym not in stock_records:
+      continue
+    d = stock_records[sym]
+    px = float(d["Price"])
+    if px <= float(p["StopLoss"]):
+      alerts.append({
+        "level": "CRIT", "tag": "STOP-LOSS HIT",
+        "title": f"STOP HIT on {sym}: ${px:,.2f} <= Stop ${p['StopLoss']:,.2f}",
+        "detail": "Open Active Positions immediately to execute stop rule and protect capital."
+      })
+    elif px >= float(p["Target15"]) and not p.get("HalfSold", False):
+      alerts.append({
+        "level": "OPP", "tag": "+15% TRIM TARGET",
+        "title": f"+15% Target Hit on {sym} (${px:,.2f}) — Trim 50% & Raise Stop",
+        "detail": f"Lock in gains on {max(1, int(p['Shares']) // 2)} shares and move stop to breakeven (${p['BuyPrice']:,.2f})."
+      })
+
+  # 4. Imminent Earnings (< 7 days) Alerts
+  imminent_e = sorted([(d_l, s, dt_s, sess) for s, (d_l, dt_s, sess) in earnings_map.items() if 0 <= d_l <= 7], key=lambda x: (x[0], x[1]))
+  if imminent_e:
+    e_str = ", ".join([f"{s} ({dt_s} {sess})" for _, s, dt_s, sess in imminent_e[:8]])
+    alerts.append({
+      "level": "CRIT", "tag": f"EARNINGS <7D ({len(imminent_e)})",
+      "title": f"Imminent Earnings Risk: {e_str}",
+      "detail": "Avoid oversized directional entries or unhedged short-term options ahead of binary earnings prints."
+    })
+
+  # 5. Asia & Europe Put Triggers
+  for etf_s in LIQUID_INTL_PUT_ETFS:
+    if etf_s not in intl_etf_records:
+      continue
+    rec_i = intl_etf_records[etf_s]
+    sig_lbl, _, sig_note = classify_intl_put_signal(rec_i)
+    if sig_lbl == "PUT TRIGGER: 20-EMA REJECT":
+      alerts.append({
+        "level": "OPP", "tag": f"INTL PUT: {etf_s}",
+        "title": f"{etf_s} (${rec_i['Price']:,.2f}) — Stage 4 20-EMA Rejection (Put Trigger)",
+        "detail": sig_note
+      })
+      trade_ideas.append({
+        "Asset": etf_s, "Setup": "Asia/Europe Tactical Put", "Price": f"${rec_i['Price']:,.2f}",
+        "Trigger": f"Below 20-EMA (${rec_i['EMA20_Val']:,.2f})",
+        "Stop / Max Risk": f"Close > ${rec_i['EMA20_Val']*1.02:,.2f}",
+        "Target": f"${rec_i['Price']*0.91:,.2f} (-9%)",
+        "Rationale": "Stage 4 downtrend rejecting 20-EMA"
+      })
+
+  # 6. Top Watchlist Immediate BUY Triggers
+  buy_cands = sorted([r for r in stock_records.values() if r.get("TCT_Priority") == 0], key=lambda x: -x.get("Score", 0))
+  for r in buy_cands[:5]:
+    sym_b = r["Ticker"]
+    e_warn = ""
+    if sym_b in earnings_map and earnings_map[sym_b][0] <= 7:
+      e_warn = f" [EARN {earnings_map[sym_b][0]}d]"
+    trade_ideas.append({
+      "Asset": f"{sym_b}{e_warn}",
+      "Setup": r["TCT_Short_Sig"],
+      "Price": f"${r['Price']:,.2f}",
+      "Trigger": f"${r['BOS_Level']:,.2f}",
+      "Stop / Max Risk": f"${r['Stop_Price']:,.2f} ({r['Stop_Pct']:.1f}%)",
+      "Target": f"${r['Target_Price']:,.2f} (+{r['Target_Pct']:.1f}%)",
+      "Rationale": f"{r['TCT_Model']} ({r.get('Potential_RR', r['R_Multiple']):.1f}R | Fund {r.get('Fund_Score', 70)})"
+    })
+  if buy_cands:
+    top_names = ", ".join([f"{r['Ticker']} ({r['TCT_Short_Sig']})" for r in buy_cands[:5]])
+    alerts.append({
+      "level": "OPP", "tag": f"BUY SIGNALS ({len(buy_cands)})",
+      "title": f"Immediate Buy Triggers Active: {top_names}",
+      "detail": "Check the Trade Suggestions table below and verify earnings dates before sizing."
+    })
+
+  return alerts, trade_ideas
 
 
 def render_macro_bar_html(macro_data, regime_info, compact=False):
@@ -4398,32 +4920,58 @@ def render_inline_dossier_chat(sym, d, funds):
     st.caption(f"Auto-loaded live snapshot for {sym} (Price ${d['Price']:,.2f} | {d['TCT_Action']} | Fund {d.get('Fund_Score', 70)}/100 | Position: {pos_str}). Google Search grounding is active.")
 
 
+# --- FETCH LIVE MACRO & EVALUATE SIDEBAR PULSING ALERTS ---
+macro_data, regime_info = fetch_macro_and_regime(refresh_bucket=int(time.time() // 60))
+_cached_e_map = {}
+try:
+  _e_store = st.session_state.get("earnings_cache_store", {})
+  if isinstance(_e_store, dict):
+    _now_et_d = datetime.now(ZoneInfo("America/New_York")).date()
+    for _val_e in _e_store.values():
+      if isinstance(_val_e, dict) and _val_e.get("data"):
+        _all_t_sb = set(get_all_monitored_tickers())
+        for _sy, (_dts, _ses) in _val_e["data"].items():
+          if _sy in _all_t_sb:
+            _dl = (datetime.strptime(_dts, "%Y-%m-%d").date() - _now_et_d).days
+            if 0 <= _dl <= 30:
+              _cached_e_map[_sy] = (_dl, _dts, _ses)
+except Exception:
+  pass
+_sb_alerts, _ = evaluate_live_alerts(macro_data, regime_info, st.session_state.get("last_good_data", {}), _cached_e_map)
+st.session_state["latest_alerts_cache"] = _sb_alerts
+
 # --- SIDEBAR NAVIGATION ---
 st.sidebar.markdown(
-  '<div style="padding:8px 0 16px 0;">'
+  '<div style="padding:8px 0 10px 0;">'
   '<span style="display:inline-block;width:8px;height:8px;background:#22c55e;'
   'border-radius:50%;margin-right:6px;"></span>'
   '<span style="font-size:0.78rem;font-weight:700;letter-spacing:0.06em;color:#a1a1aa;">'
   'EDITORIAL TERMINAL ENGINE</span>'
   '<h2 style="color:#f4efe6 !important;margin:5px 0 0 0;font-size:1.35rem;">Ledger</h2>'
   '<span style="font-size:0.70rem;color:#c5a059;text-transform:uppercase;'
-  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.4</span></div>',
+  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.5</span></div>',
   unsafe_allow_html=True
 )
+
+if _sb_alerts:
+  _has_crit = any(a["level"] == "CRIT" for a in _sb_alerts)
+  _box_cls = "sb-alert-crit" if _has_crit else "sb-alert-opp"
+  _tags_preview = " · ".join([a["tag"] for a in _sb_alerts[:3]])
+  st.sidebar.markdown(
+    f'<div class="sb-alert-box {_box_cls}">'
+    f'ACTIVE ALERTS ({len(_sb_alerts)})<br>'
+    f'<span style="font-weight:500;font-size:0.68rem;">{_tags_preview}</span></div>',
+    unsafe_allow_html=True
+  )
+
+if st.session_state.get("nav_radio") == "Precious Metals, Crypto & Currency":
+  st.session_state["nav_radio"] = "Commodities, Metals, Crypto & FX"
+if st.session_state.get("nav_radio") not in VALID_NAV_TABS:
+  st.session_state["nav_radio"] = "Dashboard"
+
 navigation = st.sidebar.radio(
   "Navigation",
-  [
-    "Dashboard",
-    "Active Positions",
-    "Options",
-    "Live Real-Time Quotes",
-    "Screener",
-    "Watchlist",
-    "Precious Metals, Crypto & Currency",
-    "AI Macro & Trade Co-Pilot",
-    "News & Earnings",
-    "Settings"
-  ],
+  VALID_NAV_TABS,
   key="nav_radio", label_visibility="collapsed", on_change=clear_inspection
 )
 st.sidebar.markdown("---")
@@ -4436,9 +4984,8 @@ st.sidebar.markdown(
   unsafe_allow_html=True
 )
 
-# Global Macro Strip (Shown everywhere except Live Real-Time Quotes, where it runs INSIDE the live auto-refresh loop)
+# Global 11-Card Macro Strip + Upgraded Weinstein/Contrarian Regime Bar
 if navigation != "Live Real-Time Quotes" or st.session_state.inspect_symbol is not None:
-  macro_data, regime_info = fetch_macro_and_regime(refresh_bucket=int(time.time() // 120))
   render_macro_bar_html(macro_data, regime_info, compact=False)
 
 # --- STOCK DOSSIER VIEW (WITH INLINE GOOGLE-GROUNDED AI CHAT DIRECTLY UNDER CHART) ---
@@ -4707,21 +5254,36 @@ else:
         f'<div style="font-size:0.65rem;color:#94a3b8;text-transform:uppercase;">Composite</div></div></div></div>',
         unsafe_allow_html=True
       )
+    dash_earnings_map = fetch_upcoming_earnings_map(all_monitored, days_ahead=30)
+    dash_intl_records = fetch_batch_market_data(LIQUID_INTL_PUT_ETFS, account_size=settings["account_size"])
+    dash_alerts, dash_ideas = evaluate_live_alerts(
+      macro_data, regime_info, stock_records, dash_earnings_map, dash_intl_records
+    )
+
     col_left, col_right = st.columns([1.9, 1.1])
     with col_left:
-      tab_watch, tab_macro, tab_mcf = st.tabs([f"Watchlist News ({len(all_monitored)})", "General Market", "Metals, Crypto & USD"])
-      with tab_watch:
-        wl_news = fetch_watchlist_news_pool(all_monitored, max_items=settings["news_limit"], max_age_hours=settings["max_news_age_hours"])
-        if wl_news:
-          _render_news_box(wl_news, show_ticker=True)
-      with tab_macro:
-        market_news = fetch_google_news_rss("US stock market news", max_items=settings["news_limit"], max_age_hours=settings["max_news_age_hours"])
-        if market_news:
-          _render_news_box(market_news, show_ticker=False)
-      with tab_mcf:
-        mcf_news = fetch_metals_crypto_fx_news(max_items=settings["news_limit"], max_age_hours=settings["max_news_age_hours"])
-        if mcf_news:
-          _render_news_box(mcf_news, show_ticker=True)
+      st.subheader(f"Live Macro, Volatility & Opportunity Alerts ({len(dash_alerts)})")
+      if dash_alerts:
+        for al in dash_alerts:
+          cls_al = "alert-crit" if al["level"] == "CRIT" else ("alert-opp" if al["level"] == "OPP" else "alert-watch")
+          bdg_al = "badge-tct-sell" if al["level"] == "CRIT" else ("badge-tct-buy" if al["level"] == "OPP" else "badge-tct-watch")
+          st.markdown(
+            f'<div class="alert-card {cls_al}">'
+            f'<div><span class="badge {bdg_al}" style="margin-right:6px;">{al["tag"]}</span>'
+            f'<b style="color:#0f291e;">{al["title"]}</b></div>'
+            f'<div style="font-size:0.77rem;color:#334155;margin-top:3px;">{al["detail"]}</div></div>',
+            unsafe_allow_html=True
+          )
+      else:
+        st.info("No extreme macro, volatility, or risk triggers firing right now. Standard 8-Playbook rules apply.")
+
+      st.markdown("---")
+      st.subheader("Actionable Trade & Hedge Suggestions")
+      if dash_ideas:
+        st.dataframe(pd.DataFrame(dash_ideas), use_container_width=True, hide_index=True)
+      else:
+        st.caption("No immediate trigger setups right now. Check Screener or Watchlist for pending triggers.")
+      st.caption("News feeds have been consolidated under News & Earnings (3 tabs + 30-day Nasdaq Earnings Calendar).")
     with col_right:
       st.subheader("Action Signals Snapshot")
       for r in sorted(stock_records.values(), key=lambda x: (x["TCT_Priority"], -x["Score"]))[:12]:
@@ -5073,7 +5635,7 @@ new TradingView.widget({{
   elif navigation == "Screener":
     st.markdown("<h1>Multi-Playbook & Stage 2 Market Screener</h1>", unsafe_allow_html=True)
     all_watchlist_syms = get_all_monitored_tickers()
-    mcf_extra = GICS_SECTORS.get("Indexes, Precious Metals & Crypto", [])
+    mcf_extra = GICS_SECTORS.get("Indexes, Commodities, Metals & Crypto", [])
     full_market_syms = list(dict.fromkeys([s for s_list in GICS_SECTORS.values() for s in s_list] + all_watchlist_syms))
     universe_mode = st.radio(
       "1. Scan Universe",
@@ -5351,12 +5913,19 @@ new TradingView.widget({{
             unsafe_allow_html=True
           )
 
-  elif navigation == "Precious Metals, Crypto & Currency":
-    st.markdown("<h1>Precious Metals, Crypto & Currency</h1>", unsafe_allow_html=True)
+  elif navigation == "Commodities, Metals, Crypto & FX":
+    st.markdown("<h1>Commodities, Precious Metals, Crypto & FX</h1>", unsafe_allow_html=True)
+    st.caption("Click any symbol to open its full candlestick chart, 20/50/150-MA overlays, and AI chat.")
     METALS_GROUP = {
       "Gold Futures (USD/oz)": "GC=F", "Silver Futures (USD/oz)": "SI=F",
       "Copper Futures (USD/lb)": "HG=F", "Platinum Futures (USD/oz)": "PL=F",
       "SPDR Gold Trust (GLD)": "GLD", "iShares Silver Trust (SLV)": "SLV"
+    }
+    COMMODITIES_GROUP = {
+      "WTI Crude Oil (USD/bbl)": "CL=F", "Brent Crude Oil (USD/bbl)": "BZ=F",
+      "Natural Gas (USD/MMBtu)": "NG=F", "Global X Uranium ETF (URA)": "URA",
+      "Wheat Futures (USc/bu)": "ZW=F", "Corn Futures (USc/bu)": "ZC=F",
+      "Soybeans Futures (USc/bu)": "ZS=F", "US Oil Fund ETF (USO)": "USO"
     }
     CRYPTO_GROUP = {
       "Bitcoin (BTC/USD)": "BTC-USD", "Ethereum (ETH/USD)": "ETH-USD",
@@ -5365,7 +5934,10 @@ new TradingView.widget({{
     FX_GROUP = {
       "US Dollar Index (DXY)": "DX-Y.NYB", "USD / JPY": "JPY=X", "EUR / USD": "EURUSD=X"
     }
-    all_mcf_syms = list(METALS_GROUP.values()) + list(CRYPTO_GROUP.values()) + list(FX_GROUP.values())
+    all_mcf_syms = (
+      list(METALS_GROUP.values()) + list(COMMODITIES_GROUP.values())
+      + list(CRYPTO_GROUP.values()) + list(FX_GROUP.values())
+    )
     mcf_data = fetch_batch_market_data(all_mcf_syms, account_size=settings["account_size"])
     live_mcf_v8 = fetch_v8_quotes_batch(tuple(all_mcf_syms), refresh_bucket=int(time.time() // 45))
     for sym_m, q_m in live_mcf_v8.items():
@@ -5383,7 +5955,8 @@ new TradingView.widget({{
       for idx, (title, sym) in enumerate(group_dict.items()):
         if sym in mcf_data:
           m = mcf_data[sym]
-          decimals = 4 if sym in ("EURUSD=X", "XRP-USD", "HG=F") else 2
+          decimals = 4 if sym in ("EURUSD=X", "XRP-USD", "HG=F") else (3 if sym == "NG=F" else 2)
+          prefix_u = "" if sym in ("ZW=F", "ZC=F", "ZS=F", "DX-Y.NYB", "JPY=X", "EURUSD=X") else "$"
           sign_m = "+" if m["Change"] >= 0 else "-"
           with (c1 if idx % 2 == 0 else c2):
             st.markdown(
@@ -5392,14 +5965,14 @@ new TradingView.widget({{
               f'<span class="badge {m["TCT_Badge"]}">{m["TCT_Short_Sig"]}</span></div>'
               f'<div class="num" style="display:flex;justify-content:space-between;align-items:baseline;margin-top:4px;">'
               f'<div><a href="?inspect={sym}" target="_self" class="ticker-link">{sym}</a>'
-              f'<span style="font-size:1.22rem;font-weight:800;color:#0f291e;margin-left:8px;">${m["Price"]:,.{decimals}f}</span>'
+              f'<span style="font-size:1.22rem;font-weight:800;color:#0f291e;margin-left:8px;">{prefix_u}{m["Price"]:,.{decimals}f}</span>'
               f'<span style="font-size:0.84rem;color:{"#15803d" if m["Change"] >= 0 else "#b91c1c"};font-weight:700;margin-left:5px;">'
-              f'{sign_m}${abs(m["Change"]):.{decimals}f} ({m["Change_Pct"]:+.2f}%)</span></div>'
+              f'{sign_m}{prefix_u}{abs(m["Change"]):.{decimals}f} ({m["Change_Pct"]:+.2f}%)</span></div>'
               f'<span class="badge {m["Badge"]}">{m["State"]}</span></div>'
               f'<div class="trade-ticket"><div style="display:flex;justify-content:space-between;">'
-              f'<span><b>Trig:</b> ${m["BOS_Level"]:,.{decimals}f}</span>'
-              f'<span><b>Tgt:</b> <b style="color:#15803d;">${m["Target_Price"]:,.{decimals}f}</b> (+{m["Target_Pct"]:.1f}%)</span>'
-              f'<span><b>Stp:</b> <b style="color:#b91c1c;">${m["Stop_Price"]:,.{decimals}f}</b> ({m["Stop_Pct"]:.1f}%)</span>'
+              f'<span><b>Trig:</b> {prefix_u}{m["BOS_Level"]:,.{decimals}f}</span>'
+              f'<span><b>Tgt:</b> <b style="color:#15803d;">{prefix_u}{m["Target_Price"]:,.{decimals}f}</b> (+{m["Target_Pct"]:.1f}%)</span>'
+              f'<span><b>Stp:</b> <b style="color:#b91c1c;">{prefix_u}{m["Stop_Price"]:,.{decimals}f}</b> ({m["Stop_Pct"]:.1f}%)</span>'
               f'<span><b>{m["R_Multiple"]:.1f}R</b></span></div></div></div>',
               unsafe_allow_html=True
             )
@@ -5407,23 +5980,150 @@ new TradingView.widget({{
     st.subheader("1. Precious & Industrial Metals")
     render_asset_group(METALS_GROUP)
     st.markdown("---")
-    st.subheader("2. Cryptocurrencies")
+    st.subheader("2. Energy & Major Commodities (Oil, Gas, Uranium & Grains)")
+    render_asset_group(COMMODITIES_GROUP)
+    st.markdown("---")
+    st.subheader("3. Cryptocurrencies")
     render_asset_group(CRYPTO_GROUP)
     st.markdown("---")
-    st.subheader("3. Currencies & US Dollar Index")
+    st.subheader("4. Currencies & US Dollar Index")
     render_asset_group(FX_GROUP)
+
+  elif navigation == "Asia & Europe Macro & Puts Radar":
+    st.markdown("<h1>Asia & Europe Macro & Puts Radar</h1>", unsafe_allow_html=True)
+    st.caption(
+      "Dual-layer monitor pairing each local benchmark index + USD currency stress gauge with its tradable US-listed ETF "
+      "and Put Timing Guard. Click any ETF or Index symbol to inspect its daily candlestick chart."
+    )
+    ae_etfs = list(dict.fromkeys([m["etf"] for m in ASIA_EUROPE_MARKETS] + [m["alt_etf"] for m in ASIA_EUROPE_MARKETS if m["alt_etf"]]))
+    ae_indices = list(dict.fromkeys([m["index"] for m in ASIA_EUROPE_MARKETS]))
+    ae_fxs = list(dict.fromkeys([m["fx"] for m in ASIA_EUROPE_MARKETS]))
+    oil_syms = ["CL=F", "BZ=F"]
+
+    ae_etf_data = fetch_batch_market_data(ae_etfs, account_size=settings["account_size"])
+    ae_v8_map = fetch_v8_quotes_batch(tuple(list(dict.fromkeys(ae_indices + ae_fxs + oil_syms))), refresh_bucket=int(time.time() // 60))
+
+    # Top Oil + High-Thinking AI Analyst Bar
+    wti_q = ae_v8_map.get("CL=F") or {"Price": 0.0, "Change_Pct": 0.0}
+    brent_q = ae_v8_map.get("BZ=F") or {"Price": 0.0, "Change_Pct": 0.0}
+    top_ae1, top_ae2, top_ae3 = st.columns([1.4, 1.4, 2.2])
+    top_ae1.metric("WTI Crude (CL=F)", f"${wti_q['Price']:,.2f}", f"{wti_q['Change_Pct']:+.2f}%")
+    top_ae2.metric("Brent Crude (BZ=F)", f"${brent_q['Price']:,.2f}", f"{brent_q['Change_Pct']:+.2f}%")
+    with top_ae3:
+      run_ae_ai_btn = st.button(
+        "Run High-Thinking Asia & Europe Puts Analysis (Flash · High Thinking)",
+        type="primary", use_container_width=True, key="btn_run_ae_ai"
+      )
+
+    if run_ae_ai_btn:
+      ae_lines = [f"WTI Crude: ${wti_q['Price']:.2f} ({wti_q['Change_Pct']:+.2f}%) | Brent Crude: ${brent_q['Price']:.2f} ({brent_q['Change_Pct']:+.2f}%) | DXY: {macro_data.get('DXY', (0,0,0))[0]:.2f}"]
+      for mkt in ASIA_EUROPE_MARKETS:
+        idx_q = ae_v8_map.get(mkt["index"].upper()) or {}
+        fx_q = ae_v8_map.get(mkt["fx"].upper()) or {}
+        etf_r = ae_etf_data.get(mkt["etf"]) or {}
+        sig_l, _, sig_n = classify_intl_put_signal(etf_r)
+        ae_lines.append(
+          f"{mkt['name']}: Local {mkt['index_lbl']} ({mkt['index']})={idx_q.get('Price', 0):,.2f} ({idx_q.get('Change_Pct', 0):+.2f}%), "
+          f"{mkt['fx_lbl']}={fx_q.get('Price', 0):,.4f} ({fx_q.get('Change_Pct', 0):+.2f}%), "
+          f"US ETF {mkt['etf']}=${etf_r.get('Price', 0):,.2f} ({etf_r.get('Change_Pct', 0):+.2f}%), "
+          f"EMA20=${etf_r.get('EMA20_Val', 0):,.2f}, EMA50=${etf_r.get('EMA50_Val', 0):,.2f}, SMA150=${etf_r.get('SMA150_Val', 0):,.2f}, "
+          f"RSI14={etf_r.get('RSI', 50):.1f}, RSI2={etf_r.get('RSI2', 50):.0f}, PutLiq={mkt['put_liq']}, Guard={sig_l}"
+        )
+      ae_prompt = (
+        "Perform a deep macro + technical audit of Hong Kong/China, Japan, South Korea, Taiwan, India, Indonesia, Thailand, Vietnam, and Europe "
+        "using live Google Search grounding and the live index, FX, oil, and US ETF data below.\n"
+        "1. Macro Stress Ranking: Rank which countries face the sharpest combination of oil-driven inflation, currency depreciation, capital flight, and central bank policy traps right now.\n"
+        "2. Chart & Put Timing Guard: Separate markets in clean Stage 4 breakdown / 20-EMA rejection (high-probability put setups) from markets that are short-term oversold and vulnerable to vicious short-covering squeezes.\n"
+        "3. Top 2–3 Directional Put Candidates (1–3 Month Single-Leg Puts on Liquid US ETFs Only — EWY, EWJ, EWT, INDA, FXI, FEZ, VGK): Specify exact ETF, entry trigger (or bounce zone to wait for), invalidation stop level, target zone, and liquidity warning for thin ETFs (EIDO/THD/VNM)."
+      )
+      with st.spinner("Running Flash (High Thinking) + Live Google Search across Asia & Europe..."):
+        ae_rep = query_gemini_copilot(
+          ae_prompt, [], "\n".join(ae_lines),
+          model_pref="gemini-3.8-flash", thinking_level="HIGH", enable_search=True
+        )
+        st.session_state["asia_eu_ai_report"] = ae_rep
+        st.session_state["asia_eu_ai_report_title"] = f"Asia & Europe Macro & Puts Audit ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
+        st.rerun()
+
+    if st.session_state.get("asia_eu_ai_report"):
+      st.markdown(
+        f'<div style="background:#ffffff;border:2px solid #0f291e;border-radius:10px;padding:16px 22px;margin:8px 0 14px 0;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #e2dcd0;padding-bottom:6px;margin-bottom:10px;">'
+        f'<span style="font-family:Newsreader,serif;font-size:1.25rem;font-weight:700;color:#0f291e;">{st.session_state.get("asia_eu_ai_report_title", "Asia & Europe Analysis")}</span>'
+        f'<span class="badge badge-tct-buy">FLASH · HIGH THINKING</span></div>',
+        unsafe_allow_html=True
+      )
+      st.markdown(st.session_state["asia_eu_ai_report"])
+      st.markdown("</div>", unsafe_allow_html=True)
+      if st.button("Close Analysis Reader", key="close_ae_ai_rep"):
+        st.session_state["asia_eu_ai_report"] = ""
+        st.rerun()
+
+    st.markdown("---")
+    ae_c1, ae_c2 = st.columns(2)
+    for i_m, mkt in enumerate(ASIA_EUROPE_MARKETS):
+      etf_s = mkt["etf"]
+      etf_r = ae_etf_data.get(etf_s)
+      idx_q = ae_v8_map.get(mkt["index"].upper())
+      fx_q = ae_v8_map.get(mkt["fx"].upper())
+      sig_lbl, sig_bdg, sig_note = classify_intl_put_signal(etf_r)
+      idx_txt = f"{idx_q['Price']:,.1f} ({idx_q['Change_Pct']:+.2f}%)" if idx_q else "N/A"
+      idx_clr = "#15803d" if (idx_q and idx_q["Change"] >= 0) else "#b91c1c"
+      fx_dec = 4 if mkt["fx"] == "EURUSD=X" else (0 if mkt["fx"] in ("IDR=X", "VND=X", "KRW=X") else 2)
+      fx_txt = f"{fx_q['Price']:,.{fx_dec}f} ({fx_q['Change_Pct']:+.2f}%)" if fx_q else "N/A"
+      etf_px_txt = f"${etf_r['Price']:,.2f} ({etf_r['Change_Pct']:+.2f}%)" if etf_r else "N/A"
+      etf_clr = "#15803d" if (etf_r and etf_r["Change"] >= 0) else "#b91c1c"
+      ema_line = (
+        f"EMA20 ${etf_r['EMA20_Val']:,.2f} | EMA50 ${etf_r['EMA50_Val']:,.2f} | SMA150 ${etf_r['SMA150_Val']:,.2f} | RSI2 {etf_r.get('RSI2', 50):.0f}"
+        if etf_r else "Loading moving averages..."
+      )
+      alt_link = f' / <a href="?inspect={mkt["alt_etf"]}" target="_self" class="ticker-link" style="font-size:0.92rem;">{mkt["alt_etf"]}</a>' if mkt["alt_etf"] else ""
+      with (ae_c1 if i_m % 2 == 0 else ae_c2):
+        st.markdown(
+          f'<div class="stock-card">'
+          f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+          f'<span style="font-size:0.74rem;font-weight:800;color:#64748b;text-transform:uppercase;">{mkt["region"]} · {mkt["name"]}</span>'
+          f'<span class="badge {sig_bdg}">{sig_lbl}</span></div>'
+          f'<div class="num" style="display:flex;justify-content:space-between;align-items:baseline;margin-top:5px;">'
+          f'<div>US ETF: <a href="?inspect={etf_s}" target="_self" class="ticker-link">{etf_s}</a>{alt_link} '
+          f'<span style="font-weight:800;color:{etf_clr};margin-left:5px;">{etf_px_txt}</span></div>'
+          f'<span style="font-size:0.70rem;color:#475569;">Puts: <b>{mkt["put_liq"]}</b></span></div>'
+          f'<div class="trade-ticket">'
+          f'<div style="display:flex;justify-content:space-between;">'
+          f'<span><b>{mkt["index_lbl"]}:</b> <a href="?inspect={mkt["index"]}" target="_self" style="color:{idx_clr};font-weight:700;text-decoration:none;">{idx_txt}</a></span>'
+          f'<span><b>{mkt["fx_lbl"]}:</b> <b>{fx_txt}</b></span></div>'
+          f'<div style="font-size:0.72rem;color:#334155;margin-top:3px;">{ema_line}</div>'
+          f'<div style="font-size:0.72rem;color:#475569;margin-top:2px;"><i>{sig_note}</i></div>'
+          f'</div></div>',
+          unsafe_allow_html=True
+        )
+        if st.button(f"+ Send {etf_s} to Options Radar", key=f"ae_opt_{etf_s}_{i_m}", use_container_width=True):
+          if "Options Radar" not in watchlists:
+            watchlists["Options Radar"] = []
+          if etf_s not in watchlists["Options Radar"]:
+            watchlists["Options Radar"].insert(0, etf_s)
+            sync_file_to_github(watchlists, DATA_FILE)
+          st.toast(f"Added {etf_s} to Options Radar")
 
   elif navigation == "News & Earnings":
     st.markdown("<h1>News & Catalyst Monitor</h1>", unsafe_allow_html=True)
     n_col1, n_col2 = st.columns([2, 1])
     tracked_symbols = get_all_monitored_tickers()
     with n_col1:
-      n_tab1, n_tab2 = st.tabs([f"Watchlist News ({len(tracked_symbols)})", "Metals, Crypto & USD News"])
+      n_tab1, n_tab2, n_tab3 = st.tabs([
+        f"Watchlist News ({len(tracked_symbols)})",
+        "General Market News",
+        "Commodities, Metals & Crypto"
+      ])
       with n_tab1:
         pool_articles = fetch_watchlist_news_pool(tracked_symbols, max_items=settings["news_limit"], max_age_hours=settings["max_news_age_hours"])
         if pool_articles:
           _render_news_box(pool_articles, show_ticker=True)
       with n_tab2:
+        mkt_articles = fetch_google_news_rss("US stock market news", max_items=settings["news_limit"], max_age_hours=settings["max_news_age_hours"])
+        if mkt_articles:
+          _render_news_box(mkt_articles, show_ticker=False)
+      with n_tab3:
         mcf_articles = fetch_metals_crypto_fx_news(max_items=settings["news_limit"], max_age_hours=settings["max_news_age_hours"])
         if mcf_articles:
           _render_news_box(mcf_articles, show_ticker=True)
@@ -5591,4 +6291,17 @@ new TradingView.widget({{
         "  - Non-corporate assets (ETFs, futures, crypto, FX) receive a neutral 75/100 baseline.\n"
         "- **2. Technical Trend Sub-Score (0-100 pts):** Close > 50-EMA (+30), RSI(14) 45-70 (+40), Paced RVOL >= 1.2x (+30).\n"
         "- **3. Momentum Sub-Score (0-100 pts):** 20D High Breakout (+50), Within 10% of 52W High (+50)."
+      )
+    with st.expander("8-Playbooks Entry, Stop-Loss, Target & Risk Sizing Rules Reference", expanded=False):
+      st.markdown(
+        "- **Playbook 1 — TCT Bottom Box (`BUY TCT` / `TCT BOX`):** Slow decline (`>= 25` bars from peak) forming a clean multi-tap accumulation box (`3%–38%` height). **Trigger:** Break of Structure (BOS) above recent 1H/daily swing high. **Stop:** Below Tap-3 low minus `0.5 × ATR(1H)` (capped at `-7%`). **Target:** Range High (minimum `2.0R`).\n"
+        "- **Playbook 2 — 20D Momentum Breakout (`BREAKOUT`):** Close >= prior 20-day high while holding above 50-EMA on `>= 1.25x` pace-adjusted relative volume. **Stop:** Tighter of 20-EMA or `Entry - 1.5 × ATR14` (capped at `-6%`). **Target:** `2.5R`.\n"
+        "- **Playbook 3 — 20-EMA Pullback Swing (`SWING BUY`):** Established uptrend (`Close > 50-EMA` & `20-EMA > 50-EMA`) pulling back within `2.2%` of 20-EMA and printing a green/reversal close. **Stop:** Below 3-day low / 20-EMA minus `0.5 × ATR14` (capped at `-5%`). **Target:** Prior 20D High `+2%` or `2.4R`.\n"
+        "- **Playbook 4 — Volatility Squeeze Coil (`SWING BUY`):** Bollinger Band width compressed within `18%` of its 25-day low while holding above 50-EMA, breaking above prior 3-day high. **Stop:** Below 3-day low minus `0.3 × ATR14` (capped at `-5%`). **Target:** `2.8R`.\n"
+        "- **Playbook 5 — RSI-2 Oversold Bounce (`OVERSOLD`):** Price above `96%` of 200-EMA with extreme short-term washout (`RSI(2) <= 18` or touch of Lower Bollinger Band). **Stop:** `Entry - 1.5 × ATR14` (capped at `-5.5%`). **Target:** Mean reversion to 20-EMA or `2.0R`.\n"
+        "- **Playbook 6 — High-Vol Gap Ignition (`BREAKOUT`):** Single-day surge `>= +3.2%` above 50-EMA on `>= 1.7x` paced RVOL closing in the upper `45%` of the day's range. **Stop:** Below ignition bar low minus `0.2 × ATR14` (capped at `-6%`). **Target:** `2.5R`.\n"
+        "- **Playbook 7 — Stage 2 Higher Low (`STAGE 2 HL`):** Classic Weinstein Stage 2 uptrend (`Close > 150-SMA`, rising 150-SMA, `50-EMA >= 150-SMA`) carving a confirmed higher pullback low near rising 20/50-EMA and turning up. **Stop:** Below pullback low minus `0.35 × ATR14` / 150-SMA (capped at `-6.5%`). **Target:** `20D High +3%` or `2.5R`.\n"
+        "- **Playbook 8 — 150-MA Reversal Radar (`150MA RADAR`):** Stock spent `>= 3` bars below 150-SMA in the past 30 sessions and just reclaimed it (within `+7.5%` above 150-SMA). Early Stage 1 -> Stage 2 turnaround watch. **Stop:** Below `150-SMA - 0.5 × ATR14`. **Target:** `2.5R`.\n"
+        "- **Stage 4 Cut Rule (`CUT <150MA` / `BELOW 50MA`):** Flags broken Stage 4 downtrends below the 150-day SMA (or 50-EMA without a valid TCT box) to protect capital.\n"
+        "- **Position Sizing Rule:** Every trade ticket auto-calculates exact share size risking **`0.5%` of your Account Size** (`Account × 0.005 ÷ (Entry - Stop)`)."
       )
