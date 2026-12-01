@@ -74,5 +74,16 @@
     "Target15": 258.52,
     "HalfSold": false,
     "Remarks": "bought too early, should wait another day."
+  },
+  {
+    "id": "CRWD_1796104785",
+    "Ticker": "CRWD",
+    "BuyPrice": 248.8,
+    "Shares": 100,
+    "BuyDate": "2026-11-20",
+    "StopLoss": 230.0,
+    "Target15": 286.12,
+    "HalfSold": false,
+    "Remarks": "bought too early, should wait another day."
   }
 ]
