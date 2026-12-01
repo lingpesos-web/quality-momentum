@@ -15,5 +15,22 @@
     "Option_Stop": 72.77,
     "Stock_Stop": 407.31,
     "Remarks": ""
+  },
+  {
+    "Date": "2026-11-12",
+    "Timestamp": "2026-12-01 07:51",
+    "Action": "BUY OPEN",
+    "Ticker": "ADPT",
+    "Option_Type": "CALL",
+    "Expiration": "2027-04-16",
+    "Strike": 20.0,
+    "Contracts": 6,
+    "Buy_Premium": 13.0,
+    "Sell_Or_Live_Premium": 13.0,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "Option_Stop": 10.14,
+    "Stock_Stop": 29.35,
+    "Remarks": ""
   }
 ]
