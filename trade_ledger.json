@@ -128,5 +128,18 @@
     "Gain_Loss_Pct": 0.0,
     "StopLoss": 86.0,
     "Remarks": "bought 200 shares on 2nd day and 100 more when it fell below $80"
+  },
+  {
+    "Date": "2026-11-20",
+    "Timestamp": "2026-12-01 05:58",
+    "Action": "BUY",
+    "Ticker": "COHR",
+    "Shares": 100,
+    "BuyPrice": 224.8,
+    "SellPrice": null,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "StopLoss": 210.0,
+    "Remarks": "bought too early, should wait another day."
   }
 ]
