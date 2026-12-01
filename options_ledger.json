@@ -66,5 +66,22 @@
     "Option_Stop": 0.9,
     "Stock_Stop": 7.14,
     "Remarks": ""
+  },
+  {
+    "Date": "2026-11-03",
+    "Timestamp": "2026-12-01 07:55",
+    "Action": "BUY OPEN",
+    "Ticker": "SPCH",
+    "Option_Type": "CALL",
+    "Expiration": "2027-03-19",
+    "Strike": 11.0,
+    "Contracts": 12,
+    "Buy_Premium": 1.83,
+    "Sell_Or_Live_Premium": 1.83,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "Option_Stop": 1.43,
+    "Stock_Stop": 7.14,
+    "Remarks": ""
   }
 ]
