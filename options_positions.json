@@ -214,5 +214,23 @@
     "Option_Target": 2.34,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "PTIR_CALL_1796140697",
+    "Ticker": "PTIR",
+    "Option_Type": "CALL",
+    "Strategy": "LEAPS Stock Replacement",
+    "Expiration": "2027-01-15",
+    "Strike": 12.0,
+    "Contracts": 4,
+    "Buy_Premium": 3.7,
+    "Buy_Date": "2026-10-28",
+    "Stock_Entry": 18.029,
+    "Stock_Stop": 17.16,
+    "Stock_Target": 20.73,
+    "Option_Stop": 2.89,
+    "Option_Target": 5.18,
+    "HalfSold": false,
+    "Remarks": ""
   }
 ]
