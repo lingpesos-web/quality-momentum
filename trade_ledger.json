@@ -141,5 +141,18 @@
     "Gain_Loss_Pct": 0.0,
     "StopLoss": 210.0,
     "Remarks": "bought too early, should wait another day."
+  },
+  {
+    "Date": "2026-11-20",
+    "Timestamp": "2026-12-01 05:59",
+    "Action": "BUY",
+    "Ticker": "CRWD",
+    "Shares": 100,
+    "BuyPrice": 248.8,
+    "SellPrice": null,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "StopLoss": 230.0,
+    "Remarks": "bought too early, should wait another day."
   }
 ]
