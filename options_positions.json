@@ -88,5 +88,23 @@
     "Option_Target": 2.57,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "SPCH_CALL_1796111770",
+    "Ticker": "SPCH",
+    "Option_Type": "CALL",
+    "Strategy": "LEAPS Stock Replacement",
+    "Expiration": "2027-03-19",
+    "Strike": 5.0,
+    "Contracts": 10,
+    "Buy_Premium": 5.1,
+    "Buy_Date": "2026-11-03",
+    "Stock_Entry": 7.52,
+    "Stock_Stop": 7.14,
+    "Stock_Target": 8.65,
+    "Option_Stop": 3.98,
+    "Option_Target": 7.14,
+    "HalfSold": false,
+    "Remarks": ""
   }
 ]
