@@ -134,5 +134,22 @@
     "Option_Stop": 6.73,
     "Stock_Stop": 125.44,
     "Remarks": ""
+  },
+  {
+    "Date": "2026-11-04",
+    "Timestamp": "2026-12-01 15:54",
+    "Action": "BUY OPEN",
+    "Ticker": "KO",
+    "Option_Type": "CALL",
+    "Expiration": "2027-12-17",
+    "Strike": 87.5,
+    "Contracts": 4,
+    "Buy_Premium": 14.96,
+    "Sell_Or_Live_Premium": 14.96,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "Option_Stop": 11.67,
+    "Stock_Stop": 89.98,
+    "Remarks": ""
   }
 ]
