@@ -160,5 +160,23 @@
     "Option_Target": 20.94,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "SNDK_CALL_1796140566",
+    "Ticker": "SNDK",
+    "Option_Type": "CALL",
+    "Strategy": "LEAPS Stock Replacement",
+    "Expiration": "2027-01-15",
+    "Strike": 67.5,
+    "Contracts": 1,
+    "Buy_Premium": 16.8,
+    "Buy_Date": "2026-11-04",
+    "Stock_Entry": 89.045,
+    "Stock_Stop": 84.59,
+    "Stock_Target": 102.4,
+    "Option_Stop": 13.1,
+    "Option_Target": 23.52,
+    "HalfSold": false,
+    "Remarks": ""
   }
 ]
