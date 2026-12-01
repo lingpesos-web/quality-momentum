@@ -16,5 +16,23 @@
     "Option_Target": 130.62,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "ADPT_CALL_1796111506",
+    "Ticker": "ADPT",
+    "Option_Type": "CALL",
+    "Strategy": "LEAPS Stock Replacement",
+    "Expiration": "2027-04-16",
+    "Strike": 20.0,
+    "Contracts": 6,
+    "Buy_Premium": 13.0,
+    "Buy_Date": "2026-11-12",
+    "Stock_Entry": 30.89,
+    "Stock_Stop": 29.35,
+    "Stock_Target": 35.52,
+    "Option_Stop": 10.14,
+    "Option_Target": 18.2,
+    "HalfSold": false,
+    "Remarks": ""
   }
 ]
