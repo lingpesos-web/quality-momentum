@@ -1,0 +1,20 @@
+[
+  {
+    "id": "V_CALL_1796111424",
+    "Ticker": "V",
+    "Option_Type": "CALL",
+    "Strategy": "LEAPS Stock Replacement",
+    "Expiration": "2027-06-17",
+    "Strike": 345.0,
+    "Contracts": 1,
+    "Buy_Premium": 93.3,
+    "Buy_Date": "2026-11-12",
+    "Stock_Entry": 428.75,
+    "Stock_Stop": 407.31,
+    "Stock_Target": 493.06,
+    "Option_Stop": 72.77,
+    "Option_Target": 130.62,
+    "HalfSold": false,
+    "Remarks": ""
+  }
+]
