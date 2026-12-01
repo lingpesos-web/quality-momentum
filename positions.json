@@ -63,5 +63,16 @@
     "Target15": 106.26,
     "HalfSold": false,
     "Remarks": "bought 200 shares on 2nd day and 100 more when it fell below $80"
+  },
+  {
+    "id": "COHR_1796104698",
+    "Ticker": "COHR",
+    "BuyPrice": 224.8,
+    "Shares": 100,
+    "BuyDate": "2026-11-20",
+    "StopLoss": 210.0,
+    "Target15": 258.52,
+    "HalfSold": false,
+    "Remarks": "bought too early, should wait another day."
   }
 ]
