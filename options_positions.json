@@ -108,24 +108,6 @@
     "Remarks": ""
   },
   {
-    "id": "SPCH_CALL_1796140370",
-    "Ticker": "SPCH",
-    "Option_Type": "CALL",
-    "Strategy": "LEAPS Stock Replacement",
-    "Expiration": "2027-01-15",
-    "Strike": 6.0,
-    "Contracts": 18,
-    "Buy_Premium": 1.15,
-    "Buy_Date": "2026-11-04",
-    "Stock_Entry": 7.725,
-    "Stock_Stop": 7.33,
-    "Stock_Target": 8.88,
-    "Option_Stop": 0.9,
-    "Option_Target": 1.61,
-    "HalfSold": false,
-    "Remarks": ""
-  },
-  {
     "id": "SKHY_CALL_1796140435",
     "Ticker": "SKHY",
     "Option_Type": "CALL",
