@@ -34,5 +34,23 @@
     "Option_Target": 18.2,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "GME_CALL_1796111566",
+    "Ticker": "GME",
+    "Option_Type": "CALL",
+    "Strategy": "LEAPS Stock Replacement",
+    "Expiration": "2027-09-17",
+    "Strike": 18.0,
+    "Contracts": 10,
+    "Buy_Premium": 9.3,
+    "Buy_Date": "2026-11-12",
+    "Stock_Entry": 25.57,
+    "Stock_Stop": 24.29,
+    "Stock_Target": 29.41,
+    "Option_Stop": 7.25,
+    "Option_Target": 13.02,
+    "HalfSold": false,
+    "Remarks": ""
   }
 ]
