@@ -142,5 +142,23 @@
     "Option_Target": 12.07,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "KO_CALL_1796140485",
+    "Ticker": "KO",
+    "Option_Type": "CALL",
+    "Strategy": "LEAPS Stock Replacement",
+    "Expiration": "2027-12-17",
+    "Strike": 87.5,
+    "Contracts": 4,
+    "Buy_Premium": 14.96,
+    "Buy_Date": "2026-11-04",
+    "Stock_Entry": 94.72,
+    "Stock_Stop": 89.98,
+    "Stock_Target": 108.93,
+    "Option_Stop": 11.67,
+    "Option_Target": 20.94,
+    "HalfSold": false,
+    "Remarks": ""
   }
 ]
