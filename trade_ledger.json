@@ -115,5 +115,18 @@
     "Gain_Loss_Pct": 0.0,
     "StopLoss": 118.5,
     "Remarks": "one day before ANT Ipo, expect money re-enter market, QQQ double bottom at 645, VIX over 25"
+  },
+  {
+    "Date": "2026-12-01",
+    "Timestamp": "2026-12-01 05:56",
+    "Action": "BUY",
+    "Ticker": "ANT",
+    "Shares": 300,
+    "BuyPrice": 92.4,
+    "SellPrice": null,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "StopLoss": 86.0,
+    "Remarks": "bought 200 shares on 2nd day and 100 more when it fell below $80"
   }
 ]
