@@ -235,5 +235,24 @@
     "Option_Target": 3.2,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "ANT_SHORT_CALL_1796186639",
+    "Side": "SHORT",
+    "Ticker": "ANT",
+    "Option_Type": "CALL",
+    "Strategy": "Covered Call (Short)",
+    "Expiration": "2026-12-04",
+    "Strike": 115.0,
+    "Contracts": 3,
+    "Buy_Premium": 3.1,
+    "Buy_Date": "2026-12-01",
+    "Stock_Entry": 110.76,
+    "Stock_Stop": 105.22,
+    "Stock_Target": 127.37,
+    "Option_Stop": 6.2,
+    "Option_Target": 1.55,
+    "HalfSold": false,
+    "Remarks": "covered call, expect retreat from the last 3 days rise"
   }
 ]
