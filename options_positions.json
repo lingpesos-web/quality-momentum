@@ -216,5 +216,24 @@
     "Option_Target": 3.2,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "CLS_SHORT_CALL_1796186564",
+    "Side": "SHORT",
+    "Ticker": "CLS",
+    "Option_Type": "CALL",
+    "Strategy": "Covered Call (Short)",
+    "Expiration": "2026-12-04",
+    "Strike": 235.0,
+    "Contracts": 1,
+    "Buy_Premium": 6.7,
+    "Buy_Date": "2026-12-01",
+    "Stock_Entry": 230.29,
+    "Stock_Stop": 218.78,
+    "Stock_Target": 264.83,
+    "Option_Stop": 12.8,
+    "Option_Target": 3.2,
+    "HalfSold": false,
+    "Remarks": ""
   }
 ]
