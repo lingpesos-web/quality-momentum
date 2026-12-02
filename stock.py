@@ -15,6 +15,7 @@ import base64
 import urllib.request
 import urllib.parse
 import urllib.error
+import http.cookiejar
 import xml.etree.ElementTree as ET
 import email.utils
 from datetime import datetime, timezone
@@ -154,7 +155,6 @@ DEFAULT_UI_STATE = {
   "nav_radio": "Dashboard",
   "wl_folder": "Active Portfolio",
   "live_folder": "Active Portfolio",
-  "live_ext_24h": True,
   "wl_preset_filter": "ALL",
   "screener_tickers": None,
   "screener_title": None
@@ -169,8 +169,7 @@ if saved_ui.get("nav_radio") == "AI Macro & Trade Co-Pilot":
 if saved_ui.get("nav_radio") not in VALID_NAV_TABS:
   saved_ui["nav_radio"] = "Dashboard"
 if saved_ui.get("live_folder") == "Pre & Post Market (Active Portfolio)":
-  saved_ui["live_folder"] = "Active Portfolio"
-  saved_ui["live_ext_24h"] = True
+  saved_ui["live_folder"] = "Extended Hours"
 
 # --- INITIALIZE SESSION STATE & URL ROUTING ---
 for k, v in [
@@ -179,7 +178,8 @@ for k, v in [
   ("nav_radio", saved_ui.get("nav_radio", "Dashboard")),
   ("wl_folder_radio", saved_ui.get("wl_folder", "Active Portfolio")),
   ("live_folder_sel", saved_ui.get("live_folder", "Active Portfolio")),
-  ("live_ext_24h", bool(saved_ui.get("live_ext_24h", True))),
+  ("ext_feed_status", ""),
+  ("yf_direct_crumb_cache", {}),
   ("screener_matches", None),
   ("screener_tickers", saved_ui.get("screener_tickers", None)),
   ("screener_title", saved_ui.get("screener_title", None)),
@@ -215,7 +215,6 @@ def persist_ui_state():
     "nav_radio": st.session_state.get("nav_radio", "Dashboard"),
     "wl_folder": st.session_state.get("wl_folder_radio", "Active Portfolio"),
     "live_folder": st.session_state.get("live_folder_sel", "Active Portfolio"),
-    "live_ext_24h": bool(st.session_state.get("live_ext_24h", True)),
     "wl_preset_filter": st.session_state.get("wl_preset_filter", "ALL"),
     "screener_tickers": st.session_state.get("screener_tickers", None),
     "screener_title": st.session_state.get("screener_title", None)
@@ -329,11 +328,6 @@ h3{font-size:1.08rem !important;margin-bottom:0.30rem !important;}
 .rt-sym-link:hover{color:#15803d !important;background:#dcfce7;padding:1px 4px;border-radius:3px;}
 .rt-price-link{text-decoration:none !important;font-weight:800;border-bottom:1px dashed rgba(15,41,30,0.35);padding-bottom:1px;}
 .rt-price-link:hover{background:#dcfce7;padding:1px 4px;border-radius:3px;}
-.sess-tag{display:inline-block;padding:1px 4px;border-radius:3px;font-size:0.60rem;font-weight:700;letter-spacing:0.02em;margin-left:4px;vertical-align:middle;font-family:'JetBrains Mono','Inter',monospace;}
-.sess-ovn{background:#ede9fe;color:#5b21b6;border:1px solid #c4b5fd;}
-.sess-pre{background:#fef3c7;color:#92400e;border:1px solid #fcd34d;}
-.sess-post{background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;}
-.sess-rth{background:#dcfce7;color:#166534;border:1px solid #86efac;}
 .chat-bubble-user{background:#0f291e;color:#f8fafc;border-radius:8px;padding:8px 12px;margin:5px 0 5px 12%;font-size:0.84rem;line-height:1.45;}
 .chat-bubble-ai{background:#ffffff;color:#1a1a1a;border:1px solid #dcd6cb;border-left:3px solid #c5a059;border-radius:8px;padding:9px 12px;margin:5px 4% 8px 0;font-size:0.84rem;line-height:1.50;}
 [data-testid="InputInstructions"]{display:none !important;}
@@ -4423,23 +4417,19 @@ def render_macro_bar_html(macro_data, regime_info, compact=False):
     )
 
 
-def _format_hkt_quote_time(epoch_sec):
-  """Formats a Unix timestamp into concise HKT time (HH:MM if today HKT, else MM/DD HH:MM)."""
-  if not epoch_sec or float(epoch_sec) <= 0:
-    return ""
-  try:
-    hkt_tz = ZoneInfo("Asia/Hong_Kong")
-    dt_hkt = datetime.fromtimestamp(float(epoch_sec), tz=timezone.utc).astimezone(hkt_tz)
-    now_hkt = datetime.now(hkt_tz)
-    if dt_hkt.date() == now_hkt.date():
-      return dt_hkt.strftime("%H:%M")
-    return dt_hkt.strftime("%m/%d %H:%M")
-  except Exception:
-    return ""
+YAHOO_EXTENDED_QUOTE_FIELDS = ",".join([
+  "symbol", "marketState",
+  "regularMarketPrice", "regularMarketPreviousClose", "regularMarketChange",
+  "regularMarketChangePercent", "regularMarketDayHigh", "regularMarketDayLow", "regularMarketTime",
+  "preMarketPrice", "preMarketChange", "preMarketChangePercent", "preMarketTime",
+  "postMarketPrice", "postMarketChange", "postMarketChangePercent", "postMarketTime",
+  "overnightMarketPrice", "overnightMarketChange", "overnightMarketChangePercent", "overnightMarketTime",
+  "extendedMarketPrice", "extendedMarketChange", "extendedMarketChangePercent", "extendedMarketTime"
+])
 
 
-def _parse_v7_extended_quote(q_item):
-  """Selects the newest live quote across OVN (Blue Ocean / 23/5 SIP), PRE, POST, and RTH from Yahoo v7 quote JSON."""
+def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
+  """Selects the true real-time quote across OVN (Blue Ocean / 23/5 SIP), PRE, POST, and RTH from Yahoo quote JSON."""
   if not isinstance(q_item, dict):
     return None
 
@@ -4448,7 +4438,8 @@ def _parse_v7_extended_quote(q_item):
     if isinstance(val, dict):
       val = val.get("raw")
     try:
-      return float(val) if val is not None else None
+      f_v = float(val) if val is not None else None
+      return f_v if (f_v is not None and not np.isnan(f_v)) else None
     except Exception:
       return None
 
@@ -4462,18 +4453,23 @@ def _parse_v7_extended_quote(q_item):
       return 0
 
   m_state = str(q_item.get("marketState", "") or "").upper().strip()
-  reg_px = _f("regularMarketPrice")
+  reg_px = _f("regularMarketPrice") or _f("currentPrice")
   reg_ts = _i("regularMarketTime")
-  reg_prev = _f("regularMarketPreviousClose")
+  reg_prev = _f("regularMarketPreviousClose") or _f("previousClose")
   reg_chg = _f("regularMarketChange")
   reg_pct = _f("regularMarketChangePercent")
-  reg_hi = _f("regularMarketDayHigh")
-  reg_lo = _f("regularMarketDayLow")
+  reg_hi = _f("regularMarketDayHigh") or _f("dayHigh")
+  reg_lo = _f("regularMarketDayLow") or _f("dayLow")
 
   ovn_px = _f("overnightMarketPrice")
   ovn_ts = _i("overnightMarketTime")
   ovn_chg = _f("overnightMarketChange")
   ovn_pct = _f("overnightMarketChangePercent")
+
+  ext_px_raw = _f("extendedMarketPrice")
+  ext_ts_raw = _i("extendedMarketTime")
+  ext_chg_raw = _f("extendedMarketChange")
+  ext_pct_raw = _f("extendedMarketChangePercent")
 
   pre_px = _f("preMarketPrice")
   pre_ts = _i("preMarketTime")
@@ -4485,7 +4481,7 @@ def _parse_v7_extended_quote(q_item):
   post_chg = _f("postMarketChange")
   post_pct = _f("postMarketChangePercent")
 
-  # If market is actively in Regular Trading Hours, prioritize live RTH quote
+  # Active Regular Trading Hours
   if m_state == "REGULAR" and reg_px is not None and reg_px > 0:
     ref_c = reg_prev if (reg_prev is not None and reg_prev > 0) else reg_px
     chg = reg_chg if reg_chg is not None else (reg_px - ref_c)
@@ -4503,34 +4499,36 @@ def _parse_v7_extended_quote(q_item):
       "Session": "RTH",
       "Market_State": m_state,
       "Quote_Epoch": reg_ts,
-      "Quote_Time_HKT": _format_hkt_quote_time(reg_ts),
-      "Source": "Yahoo v7 Live"
+      "Source": source_name
     }
 
-  # Outside REGULAR hours: choose strictly newest active quote among OVN, PRE, POST, and RTH
+  # Outside REGULAR hours: evaluate all live extended fields and pick newest print
   candidates = []
   if reg_px is not None and reg_px > 0:
     candidates.append((reg_ts, 0, "RTH", reg_px, reg_chg, reg_pct, reg_prev or reg_px))
 
   if post_px is not None and post_px > 0:
     eff_ts = post_ts if post_ts > 0 else (reg_ts + 1 if m_state in ("POST", "POSTPOST") else 0)
-    if eff_ts > reg_ts or m_state in ("POST", "POSTPOST"):
+    if eff_ts >= reg_ts or m_state in ("POST", "POSTPOST"):
       candidates.append((eff_ts, 1, "POST", post_px, post_chg, post_pct, reg_px or reg_prev or post_px))
 
   if ovn_px is not None and ovn_px > 0:
-    eff_ts = ovn_ts if ovn_ts > 0 else (max(reg_ts, post_ts) + 2 if m_state == "OVERNIGHT" else 0)
-    if eff_ts > max(reg_ts, 0) or m_state == "OVERNIGHT":
-      candidates.append((eff_ts, 2, "OVN", ovn_px, ovn_chg, ovn_pct, reg_px or reg_prev or ovn_px))
+    eff_ts = ovn_ts if ovn_ts > 0 else (max(reg_ts, post_ts) + 2)
+    candidates.append((eff_ts, 3, "OVN", ovn_px, ovn_chg, ovn_pct, reg_px or reg_prev or ovn_px))
+
+  if ext_px_raw is not None and ext_px_raw > 0:
+    eff_ts = ext_ts_raw if ext_ts_raw > 0 else (max(reg_ts, post_ts, ovn_ts) + 2)
+    ext_lbl = "OVN" if m_state == "OVERNIGHT" else ("PRE" if m_state in ("PRE", "PREPRE") else "POST")
+    candidates.append((eff_ts, 2, ext_lbl, ext_px_raw, ext_chg_raw, ext_pct_raw, reg_px or reg_prev or ext_px_raw))
 
   if pre_px is not None and pre_px > 0:
-    eff_ts = pre_ts if pre_ts > 0 else (max(reg_ts, post_ts, ovn_ts) + 3 if m_state in ("PRE", "PREPRE") else 0)
+    eff_ts = pre_ts if pre_ts > 0 else (max(reg_ts, post_ts, ovn_ts) + 4 if m_state in ("PRE", "PREPRE") else 0)
     if eff_ts > max(reg_ts, 0) or m_state in ("PRE", "PREPRE"):
-      candidates.append((eff_ts, 3, "PRE", pre_px, pre_chg, pre_pct, reg_px or reg_prev or pre_px))
+      candidates.append((eff_ts, 4, "PRE", pre_px, pre_chg, pre_pct, reg_px or reg_prev or pre_px))
 
   if not candidates:
     return None
 
-  # Pick candidate with newest timestamp (tie-break by session progression priority)
   chosen_ts, _, sess_tag, px, exp_chg, exp_pct, ref_c = max(candidates, key=lambda x: (x[0], x[1]))
   if sess_tag == "RTH":
     ref_base = reg_prev if (reg_prev is not None and reg_prev > 0) else px
@@ -4552,13 +4550,56 @@ def _parse_v7_extended_quote(q_item):
     "Session": sess_tag,
     "Market_State": m_state,
     "Quote_Epoch": chosen_ts,
-    "Quote_Time_HKT": _format_hkt_quote_time(chosen_ts),
-    "Source": "Yahoo v7 Live"
+    "Source": source_name
   }
 
 
-def _fetch_yf_v7_quotes_batch_raw(syms):
-  """Fetches live Yahoo /v7/finance/quote in batches of 35 using yfinance's authenticated YfData cookie+crumb session."""
+def _get_direct_yahoo_opener_and_crumb(force_refresh=False):
+  """Maintains a cookie+crumb authenticated urllib opener for Yahoo /v7/finance/quote."""
+  cache = st.session_state.get("yf_direct_crumb_cache", {})
+  if not isinstance(cache, dict):
+    cache = {}
+  if (not force_refresh) and cache.get("opener") and cache.get("crumb") and (time.time() - float(cache.get("ts", 0)) < 1200):
+    return cache["opener"], cache["crumb"]
+
+  ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+  cj = http.cookiejar.CookieJar()
+  opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+  opener.addheaders = [
+    ("User-Agent", ua),
+    ("Accept", "application/json,text/html,*/*;q=0.8"),
+    ("Accept-Language", "en-US,en;q=0.9")
+  ]
+  for seed_url in ("https://fc.yahoo.com", "https://finance.yahoo.com/quote/SPY"):
+    try:
+      opener.open(seed_url, timeout=5)
+    except urllib.error.HTTPError:
+      # fc.yahoo.com returns 404 while setting the required A3 cookie in CookieJar
+      pass
+    except Exception:
+      pass
+    if len(cj) > 0:
+      break
+
+  crumb = ""
+  for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
+    try:
+      with opener.open(f"{host}/v1/test/getcrumb", timeout=5) as resp:
+        c_txt = resp.read().decode("utf-8", errors="ignore").strip()
+        if c_txt and "{" not in c_txt and len(c_txt) < 64:
+          crumb = c_txt
+          break
+    except Exception:
+      continue
+
+  if crumb:
+    st.session_state["yf_direct_crumb_cache"] = {"opener": opener, "crumb": crumb, "ts": time.time()}
+    return opener, crumb
+  return None, ""
+
+
+def _fetch_yf_v7_quotes_via_yfdata(syms):
+  """Tier 1A: Fetches batched Yahoo /v7/finance/quote via yfinance's authenticated YfData with explicit crumb & overnight fields."""
   out = {}
   if not syms:
     return out
@@ -4575,10 +4616,30 @@ def _fetch_yf_v7_quotes_batch_raw(syms):
   if yf_data_client is None:
     return out
 
+  # Explicitly fetch crumb so /v7/finance/quote does not return HTTP 401
+  crumb_val = ""
+  try:
+    if hasattr(yf_data_client, "_get_cookie_and_crumb"):
+      res_cc = yf_data_client._get_cookie_and_crumb()
+      if isinstance(res_cc, tuple) and len(res_cc) >= 2 and res_cc[1]:
+        crumb_val = str(res_cc[1]).strip()
+    if not crumb_val and hasattr(yf_data_client, "crumb") and yf_data_client.crumb:
+      crumb_val = str(yf_data_client.crumb).strip()
+  except Exception:
+    pass
+
   chunk_size = 35
   for i in range(0, len(syms), chunk_size):
     chunk = syms[i:i + chunk_size]
-    params = {"symbols": ",".join(chunk), "formatted": "false"}
+    params = {
+      "symbols": ",".join(chunk),
+      "fields": YAHOO_EXTENDED_QUOTE_FIELDS,
+      "formatted": "false",
+      "region": "US",
+      "lang": "en-US"
+    }
+    if crumb_val:
+      params["crumb"] = crumb_val
     payload = None
     for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
       url = f"{host}/v7/finance/quote"
@@ -4599,14 +4660,84 @@ def _fetch_yf_v7_quotes_batch_raw(syms):
       s_key = str(q_item.get("symbol", "") or "").strip().upper()
       if not s_key:
         continue
-      parsed = _parse_v7_extended_quote(q_item)
+      parsed = _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live")
       if parsed is not None:
         out[s_key] = parsed
   return out
 
 
+def _fetch_yf_v7_quotes_direct_crumb(syms):
+  """Tier 1B: Direct CookieJar + Crumb fetch to Yahoo /v7/finance/quote with explicit overnight fields."""
+  out = {}
+  if not syms:
+    return out
+  opener, crumb = _get_direct_yahoo_opener_and_crumb(force_refresh=False)
+  if not opener or not crumb:
+    return out
+
+  chunk_size = 35
+  retried_crumb = False
+  for i in range(0, len(syms), chunk_size):
+    chunk = syms[i:i + chunk_size]
+    payload = None
+    for attempt in range(2):
+      qs = urllib.parse.urlencode({
+        "symbols": ",".join(chunk),
+        "fields": YAHOO_EXTENDED_QUOTE_FIELDS,
+        "crumb": crumb,
+        "formatted": "false",
+        "region": "US",
+        "lang": "en-US"
+      })
+      got_401 = False
+      for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
+        try:
+          with opener.open(f"{host}/v7/finance/quote?{qs}", timeout=6) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+          if isinstance(payload, dict) and ((payload.get("quoteResponse") or {}).get("result")):
+            break
+        except urllib.error.HTTPError as he:
+          if he.code in (401, 403):
+            got_401 = True
+          continue
+        except Exception:
+          continue
+      if isinstance(payload, dict) and ((payload.get("quoteResponse") or {}).get("result")):
+        break
+      if got_401 and not retried_crumb:
+        retried_crumb = True
+        opener, crumb = _get_direct_yahoo_opener_and_crumb(force_refresh=True)
+        if not opener or not crumb:
+          break
+      else:
+        break
+
+    if not isinstance(payload, dict):
+      continue
+    q_list = (payload.get("quoteResponse") or {}).get("result") or []
+    for q_item in q_list:
+      s_key = str(q_item.get("symbol", "") or "").strip().upper()
+      if not s_key:
+        continue
+      parsed = _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Direct")
+      if parsed is not None:
+        out[s_key] = parsed
+  return out
+
+
+def _fetch_single_ticker_info_extended(sym):
+  """Tier 2 fallback: yfinance Ticker.info (Yahoo v10 quoteSummary price module, carries overnightMarketPrice)."""
+  try:
+    info = yf.Ticker(sym).info
+    if isinstance(info, dict) and info:
+      return _parse_v7_extended_quote(info, source_name="Yahoo QuoteSummary")
+  except Exception:
+    pass
+  return None
+
+
 def _fetch_v8_chart_extended_single(sym):
-  """Tier 2 fallback: reads the newest non-null 1m bar from Yahoo v8/finance/chart?range=1d&interval=1m&includePrePost=true."""
+  """Tier 3 fallback: reads newest non-null 1m bar from Yahoo v8/finance/chart?range=1d&interval=1m&includePrePost=true."""
   hdrs = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
     "Accept": "application/json"
@@ -4668,7 +4799,6 @@ def _fetch_v8_chart_extended_single(sym):
         "Day_Low": min(reg_lo, last_px) if reg_lo > 0 else last_px,
         "Session": sess_tag,
         "Quote_Epoch": last_ts,
-        "Quote_Time_HKT": _format_hkt_quote_time(last_ts),
         "Source": "Yahoo v8 1m"
       }
     except Exception:
@@ -4677,7 +4807,7 @@ def _fetch_v8_chart_extended_single(sym):
 
 
 def _compute_ext_quote_from_5m(df_5m, fallback_ref=None):
-  """Tier 3 fallback: computes Pre/Post/RTH quote from 5m prepost=True bars."""
+  """Last-resort fallback: computes Pre/Post/RTH quote from 5m prepost=True bars."""
   if df_5m is None or df_5m.empty:
     return None
   sub = df_5m.dropna(subset=["Close"]).copy()
@@ -4729,37 +4859,50 @@ def _compute_ext_quote_from_5m(df_5m, fallback_ref=None):
     "Day_Low": min(ext_low, last_px),
     "Session": sess_tag,
     "Quote_Epoch": last_epoch,
-    "Quote_Time_HKT": _format_hkt_quote_time(last_epoch),
     "Source": "Yahoo 5m Fallback"
   }
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=25, show_spinner=False)
 def fetch_extended_hours_quotes_batch(tickers_tuple, refresh_bucket=0):
-  """3-Tier 24H Overnight / Pre / Post / RTH Live Quote Engine (Yahoo v7 Live -> v8 1m -> 5m bars)."""
+  """Real-Time Extended & 24H Overnight Quote Engine (Authenticated Yahoo v7 w/ explicit overnight fields -> QuoteSummary -> v8/5m)."""
   syms = list(dict.fromkeys([str(s).strip().upper() for s in tickers_tuple if str(s).strip()]))[:60]
   if not syms:
     return {}
 
-  # Tier 1: Batched Yahoo v7 live quote (includes Blue Ocean / 23/5 SIP overnightMarketPrice)
-  out = _fetch_yf_v7_quotes_batch_raw(syms)
+  # Tier 1A: yfinance authenticated YfData + explicit crumb + overnightMarketPrice fields
+  out = _fetch_yf_v7_quotes_via_yfdata(syms)
 
-  # Tier 2: v8/finance/chart 1m includePrePost=true for any missing symbols
-  missing_t2 = [s for s in syms if s not in out]
-  if missing_t2:
-    res_t2 = _safe_parallel_map(lambda s: (s, _fetch_v8_chart_extended_single(s)), missing_t2, max_workers=8)
+  # Tier 1B: Direct CookieJar + Crumb /v7/finance/quote if Tier 1A missed any symbols
+  missing_1b = [s for s in syms if s not in out]
+  if missing_1b:
+    out_1b = _fetch_yf_v7_quotes_direct_crumb(missing_1b)
+    out.update(out_1b)
+
+  # Tier 2: yfinance Ticker.info (v10 quoteSummary price module, carries overnightMarketPrice) for any still missing
+  missing_2 = [s for s in syms if s not in out]
+  if missing_2:
+    res_t2 = _safe_parallel_map(lambda s: (s, _fetch_single_ticker_info_extended(s)), missing_2[:40], max_workers=6)
     for s, q in res_t2:
       if q is not None:
         out[s] = q
 
-  # Tier 3: 5m prepost=True bars fallback strictly for any symbols still missing
-  missing_t3 = [s for s in syms if s not in out]
-  if missing_t3:
+  # Tier 3: Yahoo v8 1m bars fallback for any symbols still missing
+  missing_3 = [s for s in syms if s not in out]
+  if missing_3:
+    res_t3 = _safe_parallel_map(lambda s: (s, _fetch_v8_chart_extended_single(s)), missing_3, max_workers=8)
+    for s, q in res_t3:
+      if q is not None:
+        out[s] = q
+
+  # Tier 4: 5m prepost=True bars strictly as final fallback
+  missing_4 = [s for s in syms if s not in out]
+  if missing_4:
     try:
-      df_5m = yf.download(missing_t3, period="5d", interval="5m", prepost=True, group_by="ticker", progress=False)
-      for sym in missing_t3:
+      df_5m = yf.download(missing_4, period="5d", interval="5m", prepost=True, group_by="ticker", progress=False)
+      for sym in missing_4:
         try:
-          sub_5 = _extract_ticker_df(df_5m, sym, len(missing_t3))
+          sub_5 = _extract_ticker_df(df_5m, sym, len(missing_4))
           if sub_5 is None or sub_5.empty:
             sub_5 = yf.Ticker(sym).history(period="5d", interval="5m", prepost=True)
           ext_q = _compute_ext_quote_from_5m(sub_5)
@@ -5309,7 +5452,7 @@ st.sidebar.markdown(
   'EDITORIAL TERMINAL ENGINE</span>'
   '<h2 style="color:#f4efe6 !important;margin:5px 0 0 0;font-size:1.35rem;">Ledger</h2>'
   '<span style="font-size:0.70rem;color:#c5a059;text-transform:uppercase;'
-  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.8</span></div>',
+  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.9</span></div>',
   unsafe_allow_html=True
 )
 
@@ -5684,21 +5827,21 @@ else:
       </style>""",
       unsafe_allow_html=True
     )
+    EXTENDED_OPTION = "Extended Hours"
     folder_names = list(watchlists.keys())
     other_folders = [f for f in folder_names if f != "Active Portfolio"]
-    folder_options = ["Active Portfolio"] + other_folders + ["All Watchlists Combined"]
+    folder_options = ["Active Portfolio", EXTENDED_OPTION] + other_folders + ["All Watchlists Combined"]
 
     selected_live_folder = st.session_state.get("live_folder_sel", folder_options[0])
     if selected_live_folder == "Pre & Post Market (Active Portfolio)":
-      selected_live_folder = "Active Portfolio"
+      selected_live_folder = EXTENDED_OPTION
       st.session_state.live_folder_sel = selected_live_folder
-      st.session_state.live_ext_24h = True
     if selected_live_folder not in folder_options:
       selected_live_folder = folder_options[0]
       st.session_state.live_folder_sel = selected_live_folder
 
-    is_24h_mode = bool(st.session_state.get("live_ext_24h", True))
-    target_edit_folder = selected_live_folder
+    is_extended_mode = (selected_live_folder == EXTENDED_OPTION)
+    target_edit_folder = "Active Portfolio" if is_extended_mode else selected_live_folder
     live_sort = st.session_state.get("live_sort_sel", "Rank: Action Signal (Buy First)")
     auto_refresh_choice = st.session_state.get("live_auto_ref_sel", "Auto: 60s")
     edit_mode_live = bool(st.session_state.get("live_edit_mode", False))
@@ -5715,18 +5858,6 @@ else:
         if sel_f_new != selected_live_folder:
           st.session_state.live_folder_sel = sel_f_new
           selected_live_folder = sel_f_new
-          persist_ui_state()
-          st.rerun()
-
-        ext_toggle_new = st.toggle(
-          "24H Overnight / Extended Quotes (Auto)",
-          value=is_24h_mode,
-          help="Automatically shows live Overnight (OVN), Pre-Market (PRE), After-Hours (POST), or Regular Hours (RTH) quotes across any watchlist.",
-          key="pop_live_ext_24h"
-        )
-        if ext_toggle_new != is_24h_mode:
-          st.session_state.live_ext_24h = bool(ext_toggle_new)
-          is_24h_mode = bool(ext_toggle_new)
           persist_ui_state()
           st.rerun()
 
@@ -5793,17 +5924,21 @@ else:
             st.session_state.live_edit_mode = ed_chk
             edit_mode_live = ed_chk
             st.rerun()
+        if is_extended_mode and st.session_state.get("ext_feed_status"):
+          st.caption(st.session_state["ext_feed_status"])
 
     if selected_live_folder == "All Watchlists Combined":
       active_live_syms = get_all_monitored_tickers()
     elif selected_live_folder == "Active Positions":
       active_live_syms = [p["Ticker"] for p in positions]
+    elif is_extended_mode:
+      active_live_syms = list(watchlists.get("Active Portfolio", []))
     else:
       active_live_syms = list(watchlists.get(selected_live_folder, []))
 
     run_every_sec = {"Auto: Off": None, "Auto: 15s": 15, "Auto: 30s": 30, "Auto: 60s": 60}.get(auto_refresh_choice)
     ref_tag = f"{run_every_sec}s Live" if run_every_sec else "Manual"
-    mode_lbl = "24H Overnight / Extended (Auto)" if is_24h_mode else "Regular Hours Only (RTH)"
+    mode_lbl = "Extended Hours (Live)" if is_extended_mode else "Live RTH"
     with top_l:
       st.markdown(
         f'<div class="live-status-bar">'
@@ -5824,27 +5959,19 @@ else:
     if edit_mode_live and selected_live_folder not in ("Active Positions", "All Watchlists Combined"):
       render_watchlist_reorder_panel(target_edit_folder, key_prefix="lv")
 
-    def _sess_badge_html(sess_code, q_time_hkt=""):
-      sc = str(sess_code or "RTH").upper()
-      cls_m = {"OVN": "sess-ovn", "PRE": "sess-pre", "POST": "sess-post", "RTH": "sess-rth"}.get(sc, "sess-rth")
-      t_part = f" {q_time_hkt}" if (q_time_hkt and sc != "RTH") else ""
-      return f'<span class="sess-tag {cls_m}" title="Latest Quote Session & HKT Time">{sc}{t_part}</span>'
-
     def render_live_watchboard_content():
       nonce = int(st.session_state.get("live_refresh_nonce", 0))
-      bucket = (int(time.time() // run_every_sec) if run_every_sec else int(time.time() // 30)) + nonce * 100000
+      bucket = (int(time.time() // run_every_sec) if run_every_sec else int(time.time() // 25)) + nonce * 100000
       # Live 11-Card 24H Macro Strip inside the auto-refresh container
       live_macro, live_regime = fetch_macro_and_regime(refresh_bucket=bucket)
       render_macro_bar_html(live_macro, live_regime, compact=True)
 
       live_records = fetch_batch_market_data(active_live_syms, account_size=settings["account_size"], refresh_bucket=bucket)
-      sess_counts = {}
-      latest_quote_epoch = 0
-      feed_sources = set()
-
-      if is_24h_mode and active_live_syms:
+      if is_extended_mode and active_live_syms:
         ext_map = fetch_extended_hours_quotes_batch(tuple(active_live_syms), refresh_bucket=bucket)
         merged_records = {}
+        sess_counts = {}
+        feed_sources = set()
         for s_ep in active_live_syms:
           base_r = dict(live_records[s_ep]) if s_ep in live_records else None
           ext_r = ext_map.get(s_ep)
@@ -5855,42 +5982,28 @@ else:
             base_r["Change_Pct"] = float(ext_r["Change_Pct"])
             base_r["Day_High"] = float(ext_r["Day_High"])
             base_r["Day_Low"] = float(ext_r["Day_Low"])
-            base_r["Ext_Session"] = sc_e
-            base_r["Quote_Time_HKT"] = ext_r.get("Quote_Time_HKT", "")
-            base_r["Quote_Epoch"] = int(ext_r.get("Quote_Epoch", 0) or 0)
             sess_counts[sc_e] = sess_counts.get(sc_e, 0) + 1
-            if base_r["Quote_Epoch"] > latest_quote_epoch:
-              latest_quote_epoch = base_r["Quote_Epoch"]
             if ext_r.get("Source"):
               feed_sources.add(ext_r["Source"])
             merged_records[s_ep] = base_r
           elif base_r is not None:
-            base_r["Ext_Session"] = "RTH"
-            base_r["Quote_Time_HKT"] = ""
             sess_counts["RTH"] = sess_counts.get("RTH", 0) + 1
             merged_records[s_ep] = base_r
           elif ext_r is not None:
             sc_e = ext_r.get("Session", "OVN")
             sess_counts[sc_e] = sess_counts.get(sc_e, 0) + 1
-            q_ep = int(ext_r.get("Quote_Epoch", 0) or 0)
-            if q_ep > latest_quote_epoch:
-              latest_quote_epoch = q_ep
             if ext_r.get("Source"):
               feed_sources.add(ext_r["Source"])
             merged_records[s_ep] = {
               "Ticker": s_ep, "Price": float(ext_r["Price"]), "Change": float(ext_r["Change"]), "Change_Pct": float(ext_r["Change_Pct"]),
               "Day_High": float(ext_r["Day_High"]), "Day_Low": float(ext_r["Day_Low"]),
-              "TCT_Short_Sig": "NEW/24H", "TCT_Sig_Bg": "#fef9c3", "TCT_Sig_Color": "#854d0e",
-              "TCT_Priority": 3, "Score": 50, "RS_Diff": 0.0,
-              "Ext_Session": sc_e, "Quote_Time_HKT": ext_r.get("Quote_Time_HKT", ""), "Quote_Epoch": q_ep
+              "TCT_Short_Sig": "NEW/EXT", "TCT_Sig_Bg": "#fef9c3", "TCT_Sig_Color": "#854d0e",
+              "TCT_Priority": 3, "Score": 50, "RS_Diff": 0.0
             }
         live_records = merged_records
-      else:
-        for s_ep in active_live_syms:
-          if s_ep in live_records:
-            live_records[s_ep]["Ext_Session"] = "RTH"
-            live_records[s_ep]["Quote_Time_HKT"] = ""
-            sess_counts["RTH"] = sess_counts.get("RTH", 0) + 1
+        s_txt = ", ".join([f"{k}: {v}" for k, v in sorted(sess_counts.items())])
+        src_txt = ", ".join(sorted(feed_sources)) if feed_sources else "Fallback"
+        st.session_state["ext_feed_status"] = f"Feed: {src_txt} ({s_txt})"
 
       ordered_syms = [s for s in active_live_syms if s in live_records]
       if live_sort == "Rank: Action Signal (Buy First)":
@@ -5904,10 +6017,6 @@ else:
       elif live_sort == "Rank: Composite Score":
         ordered_syms = sorted(ordered_syms, key=lambda s: live_records[s]["Score"], reverse=True)
 
-      sess_summary = " · ".join([f"{k}:{v}" for k, v in sorted(sess_counts.items())]) if sess_counts else "RTH"
-      newest_q_str = _format_hkt_quote_time(latest_quote_epoch)
-      src_lbl = ", ".join(sorted(feed_sources)) if feed_sources else "Yahoo v8 RTH"
-
       if selected_live_folder == "Active Positions":
         tot_invested = sum(p["Shares"] * p["BuyPrice"] for p in positions)
         tot_value = sum(p["Shares"] * live_records.get(p["Ticker"], {}).get("Price", p["BuyPrice"]) for p in positions)
@@ -5919,7 +6028,7 @@ else:
         c_m1, c_m2, c_m3, c_m4 = st.columns(4)
         c_m1.metric("Invested Cost", f"${tot_invested:,.2f}")
         c_m2.metric("Market Value", f"${tot_value:,.2f}")
-        c_m3.metric("Session P&L", f"${daily_pnl:+,.2f}", f"{daily_pct:+.2f}%")
+        c_m3.metric("Today P&L", f"${daily_pnl:+,.2f}", f"{daily_pct:+.2f}%")
         c_m4.metric("Unrealized P&L", f"${unreal_pnl:+,.2f}", f"{unreal_pct:+.2f}%")
         if positions:
           rows_html = ""
@@ -5940,10 +6049,9 @@ else:
               rule_status = '<span class="badge badge-tct-buy">+15% TRIM 50%</span>'
             elif price < d["EMA20_Val"]:
               rule_status = '<span class="badge badge-caution">< 20-EMA</span>'
-            s_tag_h = _sess_badge_html(d.get("Ext_Session", "RTH"), d.get("Quote_Time_HKT", "")) if is_24h_mode else ""
             rows_html += (
               f'<tr><td>{rule_status}</td>'
-              f'<td><a href="?inspect={sym}" target="_self" class="rt-sym-link">{sym}</a>{s_tag_h}</td>'
+              f'<td><a href="?inspect={sym}" target="_self" class="rt-sym-link">{sym}</a></td>'
               f'<td style="font-weight:800;"><a href="?rt_chart={sym}" target="_self" class="rt-price-link" style="color:{px_clr};">${price:,.2f}</a> <span style="font-size:0.74rem;color:{px_clr};">({d["Change_Pct"]:+.2f}%)</span></td>'
               f'<td>${bp:,.2f} <span style="font-size:0.72rem;color:#71717a;">({shares})</span></td>'
               f'<td style="color:{clr};font-weight:800;">${pnl:+,.2f} ({pnl_pct:+.2f}%)</td>'
@@ -5952,7 +6060,7 @@ else:
               f'<td style="font-size:0.84rem;color:#52525b;">${d["EMA20_Val"]:,.2f}</td></tr>'
             )
           st.markdown(
-            f'<table class="live-quote-table"><thead><tr><th>Status</th><th>Ticker</th><th>Price & Chg %</th><th>Cost (Shs)</th><th>Unrealized P&L</th><th>Stop</th><th>+15% Tgt</th><th>20-EMA</th></tr></thead><tbody>{rows_html}</tbody></table>',
+            f'<table class="live-quote-table"><thead><tr><th>Status</th><th>Ticker</th><th>Price & Day %</th><th>Cost (Shs)</th><th>Unrealized P&L</th><th>Stop</th><th>+15% Tgt</th><th>20-EMA</th></tr></thead><tbody>{rows_html}</tbody></table>',
             unsafe_allow_html=True
           )
         else:
@@ -5968,19 +6076,18 @@ else:
             short_sig = d.get("TCT_Short_Sig", "UPTREND")
             sig_bg = d.get("TCT_Sig_Bg", "#dbeafe")
             sig_fg = d.get("TCT_Sig_Color", "#1e3a8a")
-            s_tag_h = _sess_badge_html(d.get("Ext_Session", "RTH"), d.get("Quote_Time_HKT", "")) if is_24h_mode else ""
             rows_html += (
               f'<tr>'
               f'<td><span class="badge-pill-sig" style="background:{sig_bg};color:{sig_fg};">{short_sig}</span></td>'
-              f'<td><a href="?inspect={sym}" target="_self" class="rt-sym-link" title="Open Dossier & AI Chat">{sym}</a>{s_tag_h}</td>'
+              f'<td><a href="?inspect={sym}" target="_self" class="rt-sym-link" title="Open Dossier & AI Chat">{sym}</a></td>'
               f'<td style="font-weight:800;color:{color};"><a href="?rt_chart={sym}" target="_self" class="rt-price-link" style="color:{color};" title="Open Live Chart">{d["Price"]:,.2f}</a></td>'
               f'<td style="color:{color};font-weight:700;">{sign}{abs(chg):.2f} ({pct:+.2f}%)</td>'
               f'<td style="color:#15803d;font-weight:600;">{d["Day_High"]:,.2f}</td>'
               f'<td style="color:#b91c1c;font-weight:600;">{d["Day_Low"]:,.2f}</td>'
               f'</tr>'
             )
-          px_hdr = "24H / Live Price" if is_24h_mode else "RTH Price"
-          chg_hdr = "Session Chg ($ / %)" if is_24h_mode else "Day Chg ($ / %)"
+          px_hdr = "Extended Price" if is_extended_mode else "Price"
+          chg_hdr = "Ext Chg ($ / %)" if is_extended_mode else "Day Chg ($ / %)"
           return f'<table class="live-quote-table"><thead><tr><th>Signal</th><th>Symbol</th><th>{px_hdr}</th><th>{chg_hdr}</th><th>High</th><th>Low</th></tr></thead><tbody>{rows_html}</tbody></table>'
 
         if ordered_syms:
@@ -5989,8 +6096,7 @@ else:
           right_table_html = build_half_table_html(ordered_syms[mid:]) if ordered_syms[mid:] else ""
           st.markdown(f'<div class="live-board-grid"><div>{left_table_html}</div><div>{right_table_html}</div></div>', unsafe_allow_html=True)
           now_hkt = datetime.now(ZoneInfo("Asia/Hong_Kong")).strftime("%H:%M:%S HKT")
-          q_note = f" | Latest Print: {newest_q_str} HKT" if newest_q_str else ""
-          st.caption(f"Sessions [{sess_summary}] · Feed: {src_lbl}{q_note} | Refreshed {now_hkt} | Tap Symbol for Dossier + AI Chat, Price for Live Chart")
+          st.caption(f"Tap Symbol for Full Dossier + AI Chat | Tap Price for Live Chart | Updated {now_hkt} | {live_regime['label']}")
         else:
           st.info("No symbols found in this watchlist.")
 
