@@ -199,25 +199,6 @@
     "Remarks": ""
   },
   {
-    "id": "CRDO_SHORT_CALL_1796186493",
-    "Side": "SHORT",
-    "Ticker": "CRDO",
-    "Option_Type": "CALL",
-    "Strategy": "Covered Call (Short)",
-    "Expiration": "2026-12-04",
-    "Strike": 126.0,
-    "Contracts": 1,
-    "Buy_Premium": 6.4,
-    "Buy_Date": "2026-12-01",
-    "Stock_Entry": 117.02,
-    "Stock_Stop": 111.17,
-    "Stock_Target": 134.57,
-    "Option_Stop": 12.8,
-    "Option_Target": 3.2,
-    "HalfSold": false,
-    "Remarks": ""
-  },
-  {
     "id": "CLS_SHORT_CALL_1796186564",
     "Side": "SHORT",
     "Ticker": "CLS",
