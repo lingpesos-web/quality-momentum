@@ -4423,9 +4423,23 @@ YAHOO_EXTENDED_QUOTE_FIELDS = ",".join([
   "regularMarketChangePercent", "regularMarketDayHigh", "regularMarketDayLow", "regularMarketTime",
   "preMarketPrice", "preMarketChange", "preMarketChangePercent", "preMarketTime",
   "postMarketPrice", "postMarketChange", "postMarketChangePercent", "postMarketTime",
-  "overnightMarketPrice", "overnightMarketChange", "overnightMarketChangePercent", "overnightMarketTime",
-  "extendedMarketPrice", "extendedMarketChange", "extendedMarketChangePercent", "extendedMarketTime"
+  "overnightMarketPrice", "overnightMarketChange", "overnightMarketChangePercent", "overnightMarketTime"
 ])
+
+
+def _is_us_overnight_window_now():
+  """Returns True during US Blue Ocean / 23-5 Overnight session (8:00 PM - 4:00 AM ET / 9:00 AM - 5:00 PM HKT)."""
+  try:
+    now_et = datetime.now(ZoneInfo("America/New_York"))
+    wd = now_et.weekday()
+    mins = now_et.hour * 60 + now_et.minute
+    if wd == 6 and mins >= 1200:
+      return True
+    if 0 <= wd <= 4 and (mins < 240 or mins >= 1200):
+      return True
+  except Exception:
+    pass
+  return False
 
 
 def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
@@ -4466,11 +4480,6 @@ def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
   ovn_chg = _f("overnightMarketChange")
   ovn_pct = _f("overnightMarketChangePercent")
 
-  ext_px_raw = _f("extendedMarketPrice")
-  ext_ts_raw = _i("extendedMarketTime")
-  ext_chg_raw = _f("extendedMarketChange")
-  ext_pct_raw = _f("extendedMarketChangePercent")
-
   pre_px = _f("preMarketPrice")
   pre_ts = _i("preMarketTime")
   pre_chg = _f("preMarketChange")
@@ -4503,6 +4512,7 @@ def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
     }
 
   # Outside REGULAR hours: evaluate all live extended fields and pick newest print
+  in_ovn_now = _is_us_overnight_window_now()
   candidates = []
   if reg_px is not None and reg_px > 0:
     candidates.append((reg_ts, 0, "RTH", reg_px, reg_chg, reg_pct, reg_prev or reg_px))
@@ -4513,13 +4523,9 @@ def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
       candidates.append((eff_ts, 1, "POST", post_px, post_chg, post_pct, reg_px or reg_prev or post_px))
 
   if ovn_px is not None and ovn_px > 0:
-    eff_ts = ovn_ts if ovn_ts > 0 else (max(reg_ts, post_ts) + 2)
+    # Prefer live overnight quote whenever newer than regular/post OR during active overnight window
+    eff_ts = ovn_ts if ovn_ts > 0 else (max(reg_ts, post_ts) + 10 if (in_ovn_now or m_state == "OVERNIGHT") else max(reg_ts, post_ts) + 2)
     candidates.append((eff_ts, 3, "OVN", ovn_px, ovn_chg, ovn_pct, reg_px or reg_prev or ovn_px))
-
-  if ext_px_raw is not None and ext_px_raw > 0:
-    eff_ts = ext_ts_raw if ext_ts_raw > 0 else (max(reg_ts, post_ts, ovn_ts) + 2)
-    ext_lbl = "OVN" if m_state == "OVERNIGHT" else ("PRE" if m_state in ("PRE", "PREPRE") else "POST")
-    candidates.append((eff_ts, 2, ext_lbl, ext_px_raw, ext_chg_raw, ext_pct_raw, reg_px or reg_prev or ext_px_raw))
 
   if pre_px is not None and pre_px > 0:
     eff_ts = pre_ts if pre_ts > 0 else (max(reg_ts, post_ts, ovn_ts) + 4 if m_state in ("PRE", "PREPRE") else 0)
@@ -4554,52 +4560,141 @@ def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
   }
 
 
-def _get_direct_yahoo_opener_and_crumb(force_refresh=False):
-  """Maintains a cookie+crumb authenticated urllib opener for Yahoo /v7/finance/quote."""
+def _get_chrome_yahoo_session_and_crumb(force_refresh=False):
+  """Creates a Chrome-TLS-impersonated session (via curl_cffi bundled with yfinance) + Yahoo cookie & crumb."""
   cache = st.session_state.get("yf_direct_crumb_cache", {})
   if not isinstance(cache, dict):
     cache = {}
-  if (not force_refresh) and cache.get("opener") and cache.get("crumb") and (time.time() - float(cache.get("ts", 0)) < 1200):
-    return cache["opener"], cache["crumb"]
+  if (not force_refresh) and cache.get("sess") is not None and cache.get("crumb") and (time.time() - float(cache.get("ts", 0)) < 1200):
+    return cache["sess"], cache["crumb"], cache.get("kind", "curl_cffi")
 
-  ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-  cj = http.cookiejar.CookieJar()
-  opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
-  opener.addheaders = [
-    ("User-Agent", ua),
-    ("Accept", "application/json,text/html,*/*;q=0.8"),
-    ("Accept-Language", "en-US,en;q=0.9")
-  ]
-  for seed_url in ("https://fc.yahoo.com", "https://finance.yahoo.com/quote/SPY"):
+  sess = None
+  kind = ""
+  try:
+    from curl_cffi import requests as cffi_requests
+    sess = cffi_requests.Session(impersonate="chrome")
+    kind = "curl_cffi"
+  except Exception:
     try:
-      opener.open(seed_url, timeout=5)
-    except urllib.error.HTTPError:
-      # fc.yahoo.com returns 404 while setting the required A3 cookie in CookieJar
-      pass
+      import requests as std_requests
+      sess = std_requests.Session()
+      sess.headers.update({
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "Accept": "application/json,text/html,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9"
+      })
+      kind = "requests"
+    except Exception:
+      sess = None
+
+  if sess is None:
+    return None, "", ""
+
+  for seed_url in ("https://fc.yahoo.com", "https://finance.yahoo.com/quote/SPY/"):
+    try:
+      sess.get(seed_url, timeout=5)
     except Exception:
       pass
-    if len(cj) > 0:
-      break
+    try:
+      if len(sess.cookies) > 0:
+        break
+    except Exception:
+      pass
 
   crumb = ""
   for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
     try:
-      with opener.open(f"{host}/v1/test/getcrumb", timeout=5) as resp:
-        c_txt = resp.read().decode("utf-8", errors="ignore").strip()
-        if c_txt and "{" not in c_txt and len(c_txt) < 64:
+      r_c = sess.get(f"{host}/v1/test/getcrumb", timeout=5)
+      if r_c is not None and getattr(r_c, "status_code", 0) == 200:
+        c_txt = str(getattr(r_c, "text", "") or "").strip()
+        if c_txt and "{" not in c_txt and "<" not in c_txt and len(c_txt) < 64:
           crumb = c_txt
           break
     except Exception:
       continue
 
   if crumb:
-    st.session_state["yf_direct_crumb_cache"] = {"opener": opener, "crumb": crumb, "ts": time.time()}
-    return opener, crumb
-  return None, ""
+    st.session_state["yf_direct_crumb_cache"] = {"sess": sess, "crumb": crumb, "kind": kind, "ts": time.time()}
+  return sess, crumb, kind
+
+
+def _fetch_yf_v7_quotes_chrome(syms):
+  """Tier 1A: Chrome-impersonated curl_cffi batched call to Yahoo /v7/finance/quote (requests native overnightMarketPrice)."""
+  out = {}
+  if not syms:
+    return out
+  sess, crumb, kind = _get_chrome_yahoo_session_and_crumb(force_refresh=False)
+  if sess is None or not crumb:
+    return out
+
+  chunk_size = 35
+  retried_crumb = False
+  for i in range(0, len(syms), chunk_size):
+    chunk = syms[i:i + chunk_size]
+    payload = None
+    for attempt in range(2):
+      got_auth_err = False
+      # First try with explicit verified fields + corsDomain (matches Yahoo Finance web client); fallback to full object
+      param_variants = [
+        {
+          "symbols": ",".join(chunk),
+          "fields": YAHOO_EXTENDED_QUOTE_FIELDS,
+          "crumb": crumb,
+          "formatted": "false",
+          "region": "US",
+          "lang": "en-US",
+          "corsDomain": "finance.yahoo.com"
+        },
+        {
+          "symbols": ",".join(chunk),
+          "crumb": crumb,
+          "formatted": "false",
+          "region": "US",
+          "lang": "en-US"
+        }
+      ]
+      for params in param_variants:
+        for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
+          try:
+            resp = sess.get(f"{host}/v7/finance/quote", params=params, timeout=6)
+            sc = int(getattr(resp, "status_code", 0) or 0)
+            if sc in (401, 403):
+              got_auth_err = True
+              continue
+            if sc == 200:
+              js = resp.json()
+              if isinstance(js, dict) and ((js.get("quoteResponse") or {}).get("result")):
+                payload = js
+                break
+          except Exception:
+            continue
+        if payload is not None:
+          break
+      if payload is not None:
+        break
+      if got_auth_err and not retried_crumb:
+        retried_crumb = True
+        sess, crumb, kind = _get_chrome_yahoo_session_and_crumb(force_refresh=True)
+        if sess is None or not crumb:
+          break
+      else:
+        break
+
+    if not isinstance(payload, dict):
+      continue
+    q_list = (payload.get("quoteResponse") or {}).get("result") or []
+    for q_item in q_list:
+      s_key = str(q_item.get("symbol", "") or "").strip().upper()
+      if not s_key:
+        continue
+      parsed = _parse_v7_extended_quote(q_item, source_name=f"Yahoo v7 ({kind})")
+      if parsed is not None:
+        out[s_key] = parsed
+  return out
 
 
 def _fetch_yf_v7_quotes_via_yfdata(syms):
-  """Tier 1A: Fetches batched Yahoo /v7/finance/quote via yfinance's authenticated YfData with explicit crumb & overnight fields."""
+  """Tier 1B: Fallback via yfinance's internal YfData (without duplicating crumb or passing invalid fields)."""
   out = {}
   if not syms:
     return out
@@ -4616,18 +4711,6 @@ def _fetch_yf_v7_quotes_via_yfdata(syms):
   if yf_data_client is None:
     return out
 
-  # Explicitly fetch crumb so /v7/finance/quote does not return HTTP 401
-  crumb_val = ""
-  try:
-    if hasattr(yf_data_client, "_get_cookie_and_crumb"):
-      res_cc = yf_data_client._get_cookie_and_crumb()
-      if isinstance(res_cc, tuple) and len(res_cc) >= 2 and res_cc[1]:
-        crumb_val = str(res_cc[1]).strip()
-    if not crumb_val and hasattr(yf_data_client, "crumb") and yf_data_client.crumb:
-      crumb_val = str(yf_data_client.crumb).strip()
-  except Exception:
-    pass
-
   chunk_size = 35
   for i in range(0, len(syms), chunk_size):
     chunk = syms[i:i + chunk_size]
@@ -4636,10 +4719,9 @@ def _fetch_yf_v7_quotes_via_yfdata(syms):
       "fields": YAHOO_EXTENDED_QUOTE_FIELDS,
       "formatted": "false",
       "region": "US",
-      "lang": "en-US"
+      "lang": "en-US",
+      "corsDomain": "finance.yahoo.com"
     }
-    if crumb_val:
-      params["crumb"] = crumb_val
     payload = None
     for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
       url = f"{host}/v7/finance/quote"
@@ -4660,80 +4742,96 @@ def _fetch_yf_v7_quotes_via_yfdata(syms):
       s_key = str(q_item.get("symbol", "") or "").strip().upper()
       if not s_key:
         continue
-      parsed = _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live")
+      parsed = _parse_v7_extended_quote(q_item, source_name="Yahoo v7 YfData")
       if parsed is not None:
         out[s_key] = parsed
   return out
 
 
-def _fetch_yf_v7_quotes_direct_crumb(syms):
-  """Tier 1B: Direct CookieJar + Crumb fetch to Yahoo /v7/finance/quote with explicit overnight fields."""
+def _parse_yahoo_quote_page_html(html_text, sym):
+  """Extracts live overnight/pre/post/regular quote JSON embedded inside https://finance.yahoo.com/quote/{sym}/ HTML."""
+  if not html_text or len(html_text) < 500:
+    return None
+
+  # 1. Check embedded SvelteKit fetched JSON scripts (exact same payload Yahoo Finance renders in browser)
+  try:
+    script_blocks = re.findall(r'<script[^>]+data-sveltekit-fetched[^>]*>(.*?)</script>', html_text, flags=re.S)
+    for blk in script_blocks:
+      if "regularMarketPrice" not in blk and "overnightMarketPrice" not in blk:
+        continue
+      try:
+        outer = json.loads(blk)
+        body_raw = outer.get("body", "") if isinstance(outer, dict) else ""
+        inner = json.loads(body_raw) if isinstance(body_raw, str) and body_raw.startswith("{") else outer
+        if isinstance(inner, dict):
+          q_res = (inner.get("quoteResponse") or {}).get("result") or []
+          for item in q_res:
+            if isinstance(item, dict) and str(item.get("symbol", "")).upper() == sym.upper():
+              parsed = _parse_v7_extended_quote(item, source_name="Yahoo Page SSR")
+              if parsed is not None:
+                return parsed
+          qs_res = (inner.get("quoteSummary") or {}).get("result") or []
+          for item in qs_res:
+            if isinstance(item, dict) and isinstance(item.get("price"), dict):
+              parsed = _parse_v7_extended_quote(item["price"], source_name="Yahoo Page SSR")
+              if parsed is not None:
+                return parsed
+      except Exception:
+        continue
+  except Exception:
+    pass
+
+  # 2. Regex fallback directly over JSON fields embedded in HTML (handles escaped or unescaped JSON)
+  clean_html = html_text.replace('\\"', '"')
+  extracted = {}
+  for fld in (
+    "regularMarketPrice", "regularMarketPreviousClose", "regularMarketChange", "regularMarketChangePercent",
+    "regularMarketDayHigh", "regularMarketDayLow", "regularMarketTime",
+    "preMarketPrice", "preMarketChange", "preMarketChangePercent", "preMarketTime",
+    "postMarketPrice", "postMarketChange", "postMarketChangePercent", "postMarketTime",
+    "overnightMarketPrice", "overnightMarketChange", "overnightMarketChangePercent", "overnightMarketTime"
+  ):
+    m_obj = re.search(rf'"{fld}"\s*:\s*\{{\s*"raw"\s*:\s*(-?\d+(?:\.\d+)?)', clean_html)
+    if m_obj:
+      extracted[fld] = float(m_obj.group(1))
+    else:
+      m_num = re.search(rf'"{fld}"\s*:\s*(-?\d+(?:\.\d+)?)', clean_html)
+      if m_num:
+        extracted[fld] = float(m_num.group(1))
+  m_ms = re.search(r'"marketState"\s*:\s*"([A-Z]+)"', clean_html)
+  if m_ms:
+    extracted["marketState"] = m_ms.group(1)
+
+  if extracted.get("regularMarketPrice") or extracted.get("overnightMarketPrice") or extracted.get("postMarketPrice"):
+    parsed = _parse_v7_extended_quote(extracted, source_name="Yahoo Page HTML")
+    if parsed is not None:
+      return parsed
+  return None
+
+
+def _fetch_yahoo_quote_pages_batch(syms):
+  """Tier 2 fallback: Fetches https://finance.yahoo.com/quote/{sym}/ using Chrome TLS impersonation to extract embedded overnight JSON."""
   out = {}
   if not syms:
     return out
-  opener, crumb = _get_direct_yahoo_opener_and_crumb(force_refresh=False)
-  if not opener or not crumb:
+  sess, _, _ = _get_chrome_yahoo_session_and_crumb(force_refresh=False)
+  if sess is None:
     return out
 
-  chunk_size = 35
-  retried_crumb = False
-  for i in range(0, len(syms), chunk_size):
-    chunk = syms[i:i + chunk_size]
-    payload = None
-    for attempt in range(2):
-      qs = urllib.parse.urlencode({
-        "symbols": ",".join(chunk),
-        "fields": YAHOO_EXTENDED_QUOTE_FIELDS,
-        "crumb": crumb,
-        "formatted": "false",
-        "region": "US",
-        "lang": "en-US"
-      })
-      got_401 = False
-      for host in ("https://query1.finance.yahoo.com", "https://query2.finance.yahoo.com"):
-        try:
-          with opener.open(f"{host}/v7/finance/quote?{qs}", timeout=6) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-          if isinstance(payload, dict) and ((payload.get("quoteResponse") or {}).get("result")):
-            break
-        except urllib.error.HTTPError as he:
-          if he.code in (401, 403):
-            got_401 = True
-          continue
-        except Exception:
-          continue
-      if isinstance(payload, dict) and ((payload.get("quoteResponse") or {}).get("result")):
-        break
-      if got_401 and not retried_crumb:
-        retried_crumb = True
-        opener, crumb = _get_direct_yahoo_opener_and_crumb(force_refresh=True)
-        if not opener or not crumb:
-          break
-      else:
-        break
+  def _one_page(sym):
+    try:
+      url = f"https://finance.yahoo.com/quote/{urllib.parse.quote(sym)}/"
+      r = sess.get(url, timeout=6)
+      if r is not None and getattr(r, "status_code", 0) == 200:
+        return sym, _parse_yahoo_quote_page_html(getattr(r, "text", ""), sym)
+    except Exception:
+      pass
+    return sym, None
 
-    if not isinstance(payload, dict):
-      continue
-    q_list = (payload.get("quoteResponse") or {}).get("result") or []
-    for q_item in q_list:
-      s_key = str(q_item.get("symbol", "") or "").strip().upper()
-      if not s_key:
-        continue
-      parsed = _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Direct")
-      if parsed is not None:
-        out[s_key] = parsed
+  for s, q in _safe_parallel_map(_one_page, syms[:40], max_workers=6):
+    if q is not None:
+      out[s] = q
   return out
-
-
-def _fetch_single_ticker_info_extended(sym):
-  """Tier 2 fallback: yfinance Ticker.info (Yahoo v10 quoteSummary price module, carries overnightMarketPrice)."""
-  try:
-    info = yf.Ticker(sym).info
-    if isinstance(info, dict) and info:
-      return _parse_v7_extended_quote(info, source_name="Yahoo QuoteSummary")
-  except Exception:
-    pass
-  return None
 
 
 def _fetch_v8_chart_extended_single(sym):
@@ -4865,29 +4963,35 @@ def _compute_ext_quote_from_5m(df_5m, fallback_ref=None):
 
 @st.cache_data(ttl=25, show_spinner=False)
 def fetch_extended_hours_quotes_batch(tickers_tuple, refresh_bucket=0):
-  """Real-Time Extended & 24H Overnight Quote Engine (Authenticated Yahoo v7 w/ explicit overnight fields -> QuoteSummary -> v8/5m)."""
+  """Real-Time Extended & Overnight Quote Engine: Chrome-TLS Yahoo v7 -> Yahoo Page SSR Overnight JSON -> v8/5m fallback."""
   syms = list(dict.fromkeys([str(s).strip().upper() for s in tickers_tuple if str(s).strip()]))[:60]
   if not syms:
     return {}
 
-  # Tier 1A: yfinance authenticated YfData + explicit crumb + overnightMarketPrice fields
-  out = _fetch_yf_v7_quotes_via_yfdata(syms)
+  # Tier 1A: Chrome TLS impersonation (curl_cffi) -> /v7/finance/quote with verified overnight fields
+  out = _fetch_yf_v7_quotes_chrome(syms)
 
-  # Tier 1B: Direct CookieJar + Crumb /v7/finance/quote if Tier 1A missed any symbols
+  # Tier 1B: yfinance internal YfData fallback for any missing symbols
   missing_1b = [s for s in syms if s not in out]
   if missing_1b:
-    out_1b = _fetch_yf_v7_quotes_direct_crumb(missing_1b)
-    out.update(out_1b)
+    out.update(_fetch_yf_v7_quotes_via_yfdata(missing_1b))
 
-  # Tier 2: yfinance Ticker.info (v10 quoteSummary price module, carries overnightMarketPrice) for any still missing
-  missing_2 = [s for s in syms if s not in out]
-  if missing_2:
-    res_t2 = _safe_parallel_map(lambda s: (s, _fetch_single_ticker_info_extended(s)), missing_2[:40], max_workers=6)
-    for s, q in res_t2:
-      if q is not None:
-        out[s] = q
+  # Tier 2: During US Overnight hours, if v7 returned 0 OVN quotes (e.g. stripped overnight fields) OR symbols are missing,
+  # pull the exact embedded JSON directly from https://finance.yahoo.com/quote/{sym}/ using Chrome TLS impersonation
+  in_ovn_now = _is_us_overnight_window_now()
+  ovn_hits = sum(1 for q in out.values() if q.get("Session") == "OVN")
+  page_targets = [s for s in syms if (s not in out) or (in_ovn_now and ovn_hits == 0)]
+  if page_targets:
+    page_quotes = _fetch_yahoo_quote_pages_batch(page_targets)
+    for s_k, q_p in page_quotes.items():
+      if s_k not in out:
+        out[s_k] = q_p
+      elif q_p.get("Session") == "OVN" and out[s_k].get("Session") != "OVN":
+        out[s_k] = q_p
+      elif int(q_p.get("Quote_Epoch", 0) or 0) > int(out[s_k].get("Quote_Epoch", 0) or 0):
+        out[s_k] = q_p
 
-  # Tier 3: Yahoo v8 1m bars fallback for any symbols still missing
+  # Tier 3: Yahoo v8 1m bars fallback strictly for any symbols still missing
   missing_3 = [s for s in syms if s not in out]
   if missing_3:
     res_t3 = _safe_parallel_map(lambda s: (s, _fetch_v8_chart_extended_single(s)), missing_3, max_workers=8)
@@ -5452,7 +5556,7 @@ st.sidebar.markdown(
   'EDITORIAL TERMINAL ENGINE</span>'
   '<h2 style="color:#f4efe6 !important;margin:5px 0 0 0;font-size:1.35rem;">Ledger</h2>'
   '<span style="font-size:0.70rem;color:#c5a059;text-transform:uppercase;'
-  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.9</span></div>',
+  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.10</span></div>',
   unsafe_allow_html=True
 )
 
