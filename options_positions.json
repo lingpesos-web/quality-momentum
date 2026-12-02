@@ -214,5 +214,23 @@
     "Option_Target": 5.18,
     "HalfSold": false,
     "Remarks": ""
+  },
+  {
+    "id": "SQQQ_CALL_1796180101",
+    "Ticker": "SQQQ",
+    "Option_Type": "CALL",
+    "Strategy": "Short-Term Tactical Bet",
+    "Expiration": "2026-12-04",
+    "Strike": 42.0,
+    "Contracts": 7,
+    "Buy_Premium": 1.4,
+    "Buy_Date": "2026-12-01",
+    "Stock_Entry": 41.87,
+    "Stock_Stop": 39.78,
+    "Stock_Target": 48.15,
+    "Option_Stop": 0.91,
+    "Option_Target": 2.52,
+    "HalfSold": false,
+    "Remarks": "qqq up 4.8% in last 5 sessions, time to retreat"
   }
 ]
