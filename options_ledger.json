@@ -219,5 +219,22 @@
     "Option_Stop": 2.89,
     "Stock_Stop": 17.16,
     "Remarks": ""
+  },
+  {
+    "Date": "2026-12-01",
+    "Timestamp": "2026-12-02 02:55",
+    "Action": "BUY OPEN",
+    "Ticker": "SQQQ",
+    "Option_Type": "CALL",
+    "Expiration": "2026-12-04",
+    "Strike": 42.0,
+    "Contracts": 7,
+    "Buy_Premium": 1.4,
+    "Sell_Or_Live_Premium": 1.4,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "Option_Stop": 0.91,
+    "Stock_Stop": 39.78,
+    "Remarks": "qqq up 4.8% in last 5 sessions, time to retreat"
   }
 ]
