@@ -347,5 +347,25 @@
     "Option_Stop": 12.8,
     "Stock_Stop": 218.78,
     "Remarks": ""
+  },
+  {
+    "Date": "2026-12-01",
+    "Timestamp": "2026-12-02 04:44",
+    "Side": "SHORT",
+    "Action": "SELL OPEN",
+    "Ticker": "ANT",
+    "Option_Type": "CALL",
+    "Expiration": "2026-12-04",
+    "Strike": 115.0,
+    "Contracts": 3,
+    "Entry_Premium": 3.1,
+    "Buy_Premium": 3.1,
+    "Exit_Or_Live_Premium": 3.1,
+    "Sell_Or_Live_Premium": 3.1,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "Option_Stop": 6.2,
+    "Stock_Stop": 105.22,
+    "Remarks": "covered call, expect retreat from the last 3 days rise"
   }
 ]
