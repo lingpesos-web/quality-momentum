@@ -236,5 +236,22 @@
     "Option_Stop": 0.91,
     "Stock_Stop": 39.78,
     "Remarks": "qqq up 4.8% in last 5 sessions, time to retreat"
+  },
+  {
+    "Date": "2026-12-02",
+    "Timestamp": "2026-12-02 02:57",
+    "Action": "CLOSE",
+    "Ticker": "SNDK",
+    "Option_Type": "CALL",
+    "Expiration": "2027-01-15",
+    "Strike": 77.5,
+    "Contracts": 1,
+    "Buy_Premium": 18.15,
+    "Sell_Or_Live_Premium": 19.1,
+    "Gain_Loss_USD": 95.0,
+    "Gain_Loss_Pct": 5.23,
+    "Option_Stop": 14.16,
+    "Stock_Stop": 84.59,
+    "Remarks": "LEAPS Stock Replacement | Closed option position"
   }
 ]
