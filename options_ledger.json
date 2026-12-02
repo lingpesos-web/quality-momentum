@@ -287,5 +287,25 @@
     "Option_Stop": 0.9,
     "Stock_Stop": 7.14,
     "Remarks": "LEAPS Stock Replacement | Closed option position"
+  },
+  {
+    "Date": "2026-12-01",
+    "Timestamp": "2026-12-02 04:40",
+    "Side": "SHORT",
+    "Action": "SELL OPEN",
+    "Ticker": "COHR",
+    "Option_Type": "CALL",
+    "Expiration": "2026-12-04",
+    "Strike": 275.0,
+    "Contracts": 1,
+    "Entry_Premium": 6.8,
+    "Buy_Premium": 6.8,
+    "Exit_Or_Live_Premium": 6.8,
+    "Sell_Or_Live_Premium": 6.8,
+    "Gain_Loss_USD": 0.0,
+    "Gain_Loss_Pct": 0.0,
+    "Option_Stop": 13.6,
+    "Stock_Stop": 252.57,
+    "Remarks": ""
   }
 ]
