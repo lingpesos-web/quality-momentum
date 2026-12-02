@@ -367,5 +367,25 @@
     "Option_Stop": 6.2,
     "Stock_Stop": 105.22,
     "Remarks": "covered call, expect retreat from the last 3 days rise"
+  },
+  {
+    "Date": "2026-12-02",
+    "Timestamp": "2026-12-02 16:13",
+    "Side": "SHORT",
+    "Action": "BUY TO CLOSE",
+    "Ticker": "CRDO",
+    "Option_Type": "CALL",
+    "Expiration": "2026-12-04",
+    "Strike": 126.0,
+    "Contracts": 1,
+    "Entry_Premium": 6.4,
+    "Buy_Premium": 6.4,
+    "Exit_Or_Live_Premium": 0.8,
+    "Sell_Or_Live_Premium": 0.8,
+    "Gain_Loss_USD": 560.0,
+    "Gain_Loss_Pct": 87.5,
+    "Option_Stop": 12.8,
+    "Stock_Stop": 111.17,
+    "Remarks": "Covered Call (Short) | Bought to close short option"
   }
 ]
