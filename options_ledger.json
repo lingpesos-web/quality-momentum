@@ -270,5 +270,22 @@
     "Option_Stop": 6.73,
     "Stock_Stop": 125.44,
     "Remarks": "LEAPS Stock Replacement | Closed option position"
+  },
+  {
+    "Date": "2026-12-02",
+    "Timestamp": "2026-12-02 02:59",
+    "Action": "CLOSE",
+    "Ticker": "SPCH",
+    "Option_Type": "CALL",
+    "Expiration": "2027-01-15",
+    "Strike": 6.0,
+    "Contracts": 18,
+    "Buy_Premium": 1.15,
+    "Sell_Or_Live_Premium": 1.8,
+    "Gain_Loss_USD": 1170.0,
+    "Gain_Loss_Pct": 56.52,
+    "Option_Stop": 0.9,
+    "Stock_Stop": 7.14,
+    "Remarks": "LEAPS Stock Replacement | Closed option position"
   }
 ]
