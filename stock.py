@@ -78,8 +78,46 @@ def get_target_repo():
   return os.environ.get("TARGET_REPO", "lingpesos-web/quality-momentum").strip()
 
 
+def get_github_token():
+  try:
+    if "GITHUB_TOKEN" in st.secrets:
+      return str(st.secrets["GITHUB_TOKEN"]).strip()
+  except Exception:
+    pass
+  return os.environ.get("GITHUB_TOKEN", "").strip()
+
+
 GITHUB_REPO = get_target_repo()
 GITHUB_BRANCH = "main"
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _fetch_json_from_github_cached(target_repo, filename, branch):
+  token = get_github_token()
+  api_url = f"https://api.github.com/repos/{target_repo}/contents/{urllib.parse.quote(filename)}?ref={urllib.parse.quote(branch)}"
+  headers = {"Accept": "application/vnd.github.v3+json", "User-Agent": "Quality-Momentum-Cockpit"}
+  if token:
+    headers["Authorization"] = f"token {token}"
+  try:
+    with urllib.request.urlopen(urllib.request.Request(api_url, headers=headers), timeout=6) as resp:
+      payload = json.loads(resp.read().decode("utf-8"))
+      content_b64 = payload.get("content", "")
+      if content_b64:
+        raw_str = base64.b64decode(content_b64).decode("utf-8")
+        parsed = json.loads(raw_str)
+        if isinstance(parsed, (dict, list)):
+          return parsed
+  except Exception:
+    pass
+  return None
+
+
+def save_json(filepath, data):
+  try:
+    with open(filepath, "w") as f:
+      json.dump(data, f, indent=2)
+  except Exception:
+    pass
 
 
 def load_json(filepath, default):
@@ -91,15 +129,11 @@ def load_json(filepath, default):
           return data
     except Exception:
       pass
-  return default
-
-
-def save_json(filepath, data):
-  try:
-    with open(filepath, "w") as f:
-      json.dump(data, f, indent=2)
-  except Exception:
-    pass
+  gh_data = _fetch_json_from_github_cached(get_target_repo(), filepath, GITHUB_BRANCH)
+  if isinstance(gh_data, (dict, list)):
+    save_json(filepath, gh_data)
+    return json.loads(json.dumps(gh_data))
+  return json.loads(json.dumps(default))
 
 
 VALID_NAV_TABS = [
@@ -164,7 +198,8 @@ for k, v in [
   ("live_refresh_nonce", 0),
   ("asia_eu_ai_report", ""),
   ("asia_eu_ai_report_title", ""),
-  ("latest_alerts_cache", [])
+  ("latest_alerts_cache", []),
+  ("last_sync_warning", "")
 ]:
   if k not in st.session_state:
     st.session_state[k] = v
@@ -310,44 +345,68 @@ DEFAULT_WATCHLISTS = {
 }
 
 
-def get_github_token():
-  try:
-    if "GITHUB_TOKEN" in st.secrets:
-      return str(st.secrets["GITHUB_TOKEN"]).strip()
-  except Exception:
-    pass
-  return os.environ.get("GITHUB_TOKEN", "").strip()
-
-
-def sync_file_to_github(data, filename):
+def sync_file_to_github(data, filename, max_retries=3):
+  """Saves locally and commits to GitHub with automatic fresh-SHA retry on HTTP 409/422 conflicts."""
   save_json(filename, data)
   token = get_github_token()
   target_repo = get_target_repo()
   if not token:
     return False, f"Saved locally (Add GITHUB_TOKEN in Streamlit Secrets for permanent cloud sync of {filename})."
-  api_url = f"https://api.github.com/repos/{target_repo}/contents/{filename}"
+  api_url = f"https://api.github.com/repos/{target_repo}/contents/{urllib.parse.quote(filename)}"
   headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json", "User-Agent": "Quality-Momentum-Cockpit"}
-  try:
-    sha = None
+  content_b64 = base64.b64encode(json.dumps(data, indent=2).encode("utf-8")).decode("utf-8")
+  last_err = ""
+  for attempt in range(max_retries):
     try:
-      with urllib.request.urlopen(urllib.request.Request(f"{api_url}?ref={GITHUB_BRANCH}", headers=headers), timeout=6) as resp:
-        sha = json.loads(resp.read().decode("utf-8")).get("sha")
-    except Exception:
-      pass
-    payload = {
-      "message": f"Auto-sync {filename} ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
-      "content": base64.b64encode(json.dumps(data, indent=2).encode("utf-8")).decode("utf-8"),
-      "branch": GITHUB_BRANCH
-    }
-    if sha:
-      payload["sha"] = sha
-    req_put = urllib.request.Request(api_url, data=json.dumps(payload).encode("utf-8"), headers={**headers, "Content-Type": "application/json"}, method="PUT")
-    with urllib.request.urlopen(req_put, timeout=8) as resp:
-      if resp.status in (200, 201):
-        return True, f"Permanently synced to GitHub {filename}."
-  except Exception as e:
-    return False, f"Saved locally (GitHub sync error: {str(e)[:60]})"
-  return False, "Saved locally."
+      if attempt > 0:
+        time.sleep(0.45 * attempt)
+      sha = None
+      try:
+        req_get = urllib.request.Request(f"{api_url}?ref={urllib.parse.quote(GITHUB_BRANCH)}&_t={int(time.time()*1000)}", headers=headers)
+        with urllib.request.urlopen(req_get, timeout=6) as resp:
+          sha = json.loads(resp.read().decode("utf-8")).get("sha")
+      except Exception:
+        pass
+      payload = {
+        "message": f"Auto-sync {filename} ({datetime.now().strftime('%Y-%m-%d %H:%M:%S')})",
+        "content": content_b64,
+        "branch": GITHUB_BRANCH
+      }
+      if sha:
+        payload["sha"] = sha
+      req_put = urllib.request.Request(
+        api_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={**headers, "Content-Type": "application/json"},
+        method="PUT"
+      )
+      with urllib.request.urlopen(req_put, timeout=10) as resp:
+        if resp.status in (200, 201):
+          try:
+            _fetch_json_from_github_cached.clear()
+          except Exception:
+            pass
+          if "last_sync_warning" in st.session_state:
+            st.session_state["last_sync_warning"] = ""
+          return True, f"Permanently synced to GitHub {filename}."
+    except urllib.error.HTTPError as he:
+      last_err = f"HTTP {he.code}: {str(he.reason)}"
+      if he.code in (409, 422, 500, 502, 503) and attempt < max_retries - 1:
+        continue
+      break
+    except Exception as e:
+      last_err = str(e)[:80]
+      if attempt < max_retries - 1:
+        continue
+      break
+  warn_msg = f"Local save OK, but GitHub sync failed for {filename} ({last_err})."
+  if "last_sync_warning" in st.session_state:
+    st.session_state["last_sync_warning"] = warn_msg
+  try:
+    st.toast(warn_msg)
+  except Exception:
+    pass
+  return False, warn_msg
 
 
 watchlists = load_json(DATA_FILE, DEFAULT_WATCHLISTS)
@@ -355,6 +414,8 @@ for k_def, v_def in DEFAULT_WATCHLISTS.items():
   if k_def not in watchlists or not isinstance(watchlists[k_def], list):
     watchlists[k_def] = v_def
 positions = load_json(POSITIONS_FILE, [])
+if not isinstance(positions, list):
+  positions = []
 trade_ledger = load_json(LEDGER_FILE, [])
 if not isinstance(trade_ledger, list):
   trade_ledger = []
@@ -364,6 +425,14 @@ if not isinstance(options_positions, list):
 options_ledger = load_json(OPTIONS_LEDGER_FILE, [])
 if not isinstance(options_ledger, list):
   options_ledger = []
+if "options_ledger_mem" in st.session_state and len(st.session_state["options_ledger_mem"]) > len(options_ledger):
+  options_ledger = list(st.session_state["options_ledger_mem"])
+  save_json(OPTIONS_LEDGER_FILE, options_ledger)
+st.session_state["options_ledger_mem"] = options_ledger
+if "trade_ledger_mem" in st.session_state and len(st.session_state["trade_ledger_mem"]) > len(trade_ledger):
+  trade_ledger = list(st.session_state["trade_ledger_mem"])
+  save_json(LEDGER_FILE, trade_ledger)
+st.session_state["trade_ledger_mem"] = trade_ledger
 
 
 def get_all_monitored_tickers():
@@ -1823,8 +1892,36 @@ def _fetch_live_option_contract_quote_cached(sym, exp_str, strike_val, opt_type,
   }
 
 
+def get_option_position_side(op):
+  """Returns ('SHORT', -1) for sold options (Covered Calls / Short Puts) or ('LONG', +1) for bought options."""
+  raw_side = str(op.get("Side", "")).strip().upper()
+  if raw_side.startswith("S"):
+    return "SHORT", -1
+  if raw_side.startswith("L") or raw_side.startswith("B"):
+    return "LONG", 1
+  strat_l = str(op.get("Strategy", "")).strip().lower()
+  if any(tok in strat_l for tok in ("covered call", "short put", "short call", "cash-secured", "sell open", "(short)")):
+    return "SHORT", -1
+  return "LONG", 1
+
+
+def calc_option_pnl(entry_prem, curr_or_exit_prem, contracts, side="LONG"):
+  """Computes option P&L ($ and %) accurately for both LONG (Buy Open) and SHORT (Sell Open / Covered Call / Short Put)."""
+  ep = max(float(entry_prem or 0.0), 0.0)
+  cp = max(float(curr_or_exit_prem or 0.0), 0.0)
+  qty = int(contracts or 1)
+  is_short = str(side).upper().startswith("S")
+  if is_short:
+    pnl_usd = (ep - cp) * qty * 100.0
+    pnl_pct = ((ep - cp) / ep) * 100.0 if ep > 0 else 0.0
+  else:
+    pnl_usd = (cp - ep) * qty * 100.0
+    pnl_pct = ((cp - ep) / ep) * 100.0 if ep > 0 else 0.0
+  return round(pnl_usd, 2), round(pnl_pct, 2)
+
+
 def compute_unified_portfolio_risk(stock_data_map):
-  """Computes combined Stocks + Options Net Delta Exposure ($) and Daily Options Theta Bleed ($/day)."""
+  """Computes combined Stocks + Options (Long & Short) Net Delta Exposure ($) and Daily Options Theta ($/day)."""
   stock_delta_usd = 0.0
   for p in positions:
     sym = p["Ticker"]
@@ -1850,9 +1947,10 @@ def compute_unified_portfolio_risk(stock_data_map):
   for op_id, s_px, op, q in _safe_parallel_map(_q_one, options_positions, max_workers=6):
     opt_quotes[op_id] = q
     qty = int(op.get("Contracts", 1))
-    opt_delta_usd += qty * 100.0 * float(q.get("Delta", 0.0)) * s_px
-    opt_theta_daily_usd += qty * 100.0 * float(q.get("Theta", 0.0))
-    opt_vega_usd += qty * 100.0 * float(q.get("Vega", 0.0))
+    _, side_sign = get_option_position_side(op)
+    opt_delta_usd += side_sign * qty * 100.0 * float(q.get("Delta", 0.0)) * s_px
+    opt_theta_daily_usd += side_sign * qty * 100.0 * float(q.get("Theta", 0.0))
+    opt_vega_usd += side_sign * qty * 100.0 * float(q.get("Vega", 0.0))
 
   return {
     "stock_delta_usd": stock_delta_usd,
@@ -1886,7 +1984,7 @@ def render_unified_portfolio_risk_strip(stock_data_map):
     f'<div><div class="risk-item-lbl">Options Net Delta ($)</div>'
     f'<div class="risk-item-val" style="color:{op_d_clr};">${op_d:+,.0f}</div>'
     f'<div class="risk-item-sub">{len(options_positions)} Open Option Contracts</div></div>'
-    f'<div><div class="risk-item-lbl">Daily Theta Bleed</div>'
+    f'<div><div class="risk-item-lbl">Daily Theta (+/-)</div>'
     f'<div class="risk-item-val" style="color:{th_clr};">${th_d:+,.2f} / day</div>'
     f'<div class="risk-item-sub">Weekly est: ${th_d * 7:+,.0f}</div></div>'
     f'<div><div class="risk-item-lbl">Options Net Vega</div>'
@@ -1914,19 +2012,53 @@ def log_ledger_entry(action_type, ticker, shares, buy_price, sell_price, pnl_dol
     "Remarks": str(remarks or "").strip()
   }
   trade_ledger.append(entry)
+  st.session_state["trade_ledger_mem"] = list(trade_ledger)
   sync_file_to_github(trade_ledger, LEDGER_FILE)
 
 
+def log_options_ledger_entry(action_type, ticker, opt_type, exp_str, strike, contracts, buy_prem, sell_prem, pnl_dollar, pnl_pct, opt_stop, stock_stop, remarks, dt_str=None, side="LONG"):
+  entry = {
+    "Date": dt_str or datetime.now().strftime("%Y-%m-%d"),
+    "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+    "Side": str(side or "LONG").upper(),
+    "Action": action_type,
+    "Ticker": str(ticker).strip().upper(),
+    "Option_Type": str(opt_type).strip().upper(),
+    "Expiration": str(exp_str)[:10],
+    "Strike": round(float(strike), 2),
+    "Contracts": int(contracts),
+    "Entry_Premium": round(float(buy_prem), 2),
+    "Buy_Premium": round(float(buy_prem), 2),
+    "Exit_Or_Live_Premium": round(float(sell_prem), 2) if sell_prem is not None else round(float(buy_prem), 2),
+    "Sell_Or_Live_Premium": round(float(sell_prem), 2) if sell_prem is not None else round(float(buy_prem), 2),
+    "Gain_Loss_USD": round(float(pnl_dollar), 2) if pnl_dollar is not None else 0.0,
+    "Gain_Loss_Pct": round(float(pnl_pct), 2) if pnl_pct is not None else 0.0,
+    "Option_Stop": round(float(opt_stop), 2) if opt_stop is not None else 0.0,
+    "Stock_Stop": round(float(stock_stop), 2) if stock_stop is not None else 0.0,
+    "Remarks": str(remarks or "").strip()
+  }
+  options_ledger.append(entry)
+  st.session_state["options_ledger_mem"] = list(options_ledger)
+  return sync_file_to_github(options_ledger, OPTIONS_LEDGER_FILE)
+
+
+def _is_closed_option_action(action_str):
+  a = str(action_str or "").strip().upper()
+  return any(tok in a for tok in ("CLOSE", "PARTIAL", "EXPIRED", "ASSIGNED"))
+
+
 def _build_single_option_ai_context(op, stock_data_map, live_opt_quotes, earnings_map):
-  """Builds rich live contract + underlying + earnings + stock-holding context for inline option card AI."""
+  """Builds rich live contract + underlying + earnings + stock-holding context for inline option card AI (Long & Short)."""
   sym = op["Ticker"]
   o_type = op.get("Option_Type", "CALL")
+  side_lbl, side_sign = get_option_position_side(op)
+  is_short = (side_lbl == "SHORT")
   exp_s = str(op.get("Expiration", "N/A"))[:10]
   strk = float(op.get("Strike", 0.0))
   qty = int(op.get("Contracts", 1))
   b_prem = float(op.get("Buy_Premium", 1.0))
-  o_stp = float(op.get("Option_Stop", b_prem * 0.70))
-  o_tgt = float(op.get("Option_Target", b_prem * 1.50))
+  o_stp = float(op.get("Option_Stop", round(b_prem * (2.0 if is_short else 0.70), 2)))
+  o_tgt = float(op.get("Option_Target", round(b_prem * (0.50 if is_short else 1.50), 2)))
   s_stp = float(op.get("Stock_Stop", 0.0))
 
   s_rec = stock_data_map.get(sym, {})
@@ -1942,18 +2074,17 @@ def _build_single_option_ai_context(op, stock_data_map, live_opt_quotes, earning
   q_live = live_opt_quotes.get(op["id"], {"Mid": b_prem, "Delta": 0.50, "Theta": -0.05, "Gamma": 0.01, "Vega": 0.10, "DTE": 30, "IV_Pct": 40.0, "IV_RV": 1.0})
   lv_prem = float(q_live.get("Mid", b_prem))
   dte_rem = int(q_live.get("DTE", 30))
-  lv_delta = float(q_live.get("Delta", 0.50))
-  lv_gamma = float(q_live.get("Gamma", 0.01))
-  lv_theta_sh = float(q_live.get("Theta", 0.0))
+  lv_delta = side_sign * float(q_live.get("Delta", 0.50))
+  lv_gamma = side_sign * float(q_live.get("Gamma", 0.01))
+  lv_theta_sh = side_sign * float(q_live.get("Theta", 0.0))
   lv_theta_tot = lv_theta_sh * qty * 100.0
-  lv_vega = float(q_live.get("Vega", 0.10))
+  lv_vega = side_sign * float(q_live.get("Vega", 0.10))
   iv_pct = float(q_live.get("IV_Pct", 40.0))
   iv_rv = float(q_live.get("IV_RV", 1.0))
 
-  cost_usd = qty * b_prem * 100.0
+  notional_entry = qty * b_prem * 100.0
   mkt_usd = qty * lv_prem * 100.0
-  pnl_usd = mkt_usd - cost_usd
-  pnl_pct = ((lv_prem - b_prem) / b_prem) * 100.0 if b_prem > 0 else 0.0
+  pnl_usd, pnl_pct = calc_option_pnl(b_prem, lv_prem, qty, side=side_lbl)
   be_px = (strk + b_prem) if o_type == "CALL" else (strk - b_prem)
 
   earn_str = "No upcoming earnings within 30 days"
@@ -1963,44 +2094,289 @@ def _build_single_option_ai_context(op, stock_data_map, live_opt_quotes, earning
 
   held_shs = [p for p in positions if p.get("Ticker") == sym]
   shs_note = ", ".join([f"{p['Shares']} shs @ ${p['BuyPrice']:.2f} (Stop ${p['StopLoss']:.2f})" for p in held_shs]) if held_shs else "None"
+  entry_lbl = f"Credit Received=${b_prem:.2f} (Total Credit ${notional_entry:,.0f}) | Current Buy-to-Close Mid=${lv_prem:.2f} (Buyback Cost ${mkt_usd:,.0f})" if is_short else f"Buy Premium=${b_prem:.2f} (Cost ${notional_entry:,.0f}) | Live Mid=${lv_prem:.2f} (Value ${mkt_usd:,.0f})"
 
   return (
-    f"OPEN OPTION CONTRACT TO AUDIT:\n"
-    f"- Contract: {qty}x {sym} {exp_s} ${strk:g} {o_type} ({dte_rem} DTE remaining)\n"
+    f"OPEN OPTION CONTRACT TO AUDIT ({side_lbl}):\n"
+    f"- Position: {side_lbl} {qty}x {sym} {exp_s} ${strk:g} {o_type} ({dte_rem} DTE remaining)\n"
     f"- Strategy & Thesis: {op.get('Strategy', 'Directional')} | {op.get('Remarks', 'N/A')}\n"
-    f"- Entry & Current Value: Buy Premium=${b_prem:.2f} (Cost ${cost_usd:,.0f}) | Live Mid=${lv_prem:.2f} (Value ${mkt_usd:,.0f}) | Unrealized P&L=${pnl_usd:+,.2f} ({pnl_pct:+.1f}%)\n"
+    f"- Entry & Current Value: {entry_lbl} | Unrealized P&L=${pnl_usd:+,.2f} ({pnl_pct:+.1f}%)\n"
     f"- Breakeven & Stops: Breakeven=${be_px:,.2f} | Option Stop=${o_stp:.2f} | Option Target=${o_tgt:.2f} | Underlying Stock Stop=${s_stp:.2f}\n"
-    f"- Live Greeks & Volatility: Delta={lv_delta:.3f} | Gamma={lv_gamma:.4f} | Theta=${lv_theta_sh:.3f}/sh (${lv_theta_tot:+.1f}/day total) | Vega=${lv_vega:.3f} | IV={iv_pct:.1f}% vs 30D RV={rv30_pct:.1f}% (IV/RV={iv_rv:.2f})\n"
+    f"- Position-Signed Greeks & Vol: Delta={lv_delta:+.3f} | Gamma={lv_gamma:+.4f} | Theta=${lv_theta_sh:+.3f}/sh (${lv_theta_tot:+.1f}/day total) | Vega=${lv_vega:+.3f} | IV={iv_pct:.1f}% vs 30D RV={rv30_pct:.1f}% (IV/RV={iv_rv:.2f})\n"
     f"- Underlying {sym} Live Chart: Price=${s_live:,.2f} ({s_chg_pct:+.2f}%) | 20-EMA=${ema20:,.2f} | 50-EMA=${ema50:,.2f} | 150-SMA=${sma150:,.2f} | RSI(14)={rsi14:.1f} | Signal={tct_act}\n"
     f"- Earnings Catalyst (30d): {earn_str}\n"
     f"- Also Held in Stock Shares: {shs_note}"
   )
 
 
+def render_option_trade_logger(stock_data_map, key_prefix="ap_opt_log"):
+  """Shared Option Trade Logger supporting BUY OPEN (Long), SELL OPEN (Short Covered Call / Short Put), and Backfilling Already-Closed Trades."""
+  log_mode = st.radio(
+    "Entry Mode",
+    ["Log Open Option Position", "Log Already-Closed Option Trade (Backfill to Ledger)"],
+    horizontal=True,
+    key=f"{key_prefix}_mode",
+    label_visibility="collapsed"
+  )
+  is_backfill = log_mode.startswith("Log Already-Closed")
+
+  oside_k = f"{key_prefix}_side"
+  osym_k = f"{key_prefix}_sym"
+  otype_k = f"{key_prefix}_type"
+  ostrat_k = f"{key_prefix}_strat"
+  obprem_k = f"{key_prefix}_bprem"
+  oostp_k = f"{key_prefix}_ostp"
+  ootgt_k = f"{key_prefix}_otgt"
+  osstp_k = f"{key_prefix}_sstp"
+
+  if oside_k not in st.session_state:
+    st.session_state[oside_k] = "BUY OPEN (Long)"
+  if otype_k not in st.session_state:
+    st.session_state[otype_k] = "CALL"
+  if ostrat_k not in st.session_state:
+    st.session_state[ostrat_k] = "LEAPS Stock Replacement"
+  if obprem_k not in st.session_state:
+    st.session_state[obprem_k] = 5.0
+  if oostp_k not in st.session_state:
+    st.session_state[oostp_k] = 3.90
+  if ootgt_k not in st.session_state:
+    st.session_state[ootgt_k] = 7.00
+  if osstp_k not in st.session_state:
+    st.session_state[osstp_k] = 95.00
+
+  def _sync_opt_levels(auto_strat=False):
+    side_str = str(st.session_state.get(oside_k, "BUY OPEN (Long)"))
+    is_sh = side_str.startswith("SELL")
+    o_tp = str(st.session_state.get(otype_k, "CALL"))
+    if auto_strat:
+      if is_sh:
+        st.session_state[ostrat_k] = "Covered Call (Short)" if o_tp == "CALL" else "Cash-Secured / Short Put"
+      else:
+        if str(st.session_state.get(ostrat_k, "")).startswith(("Covered", "Cash-Secured")):
+          st.session_state[ostrat_k] = "Short-Term Tactical Bet"
+    bp_v = float(st.session_state.get(obprem_k, 5.0) or 5.0)
+    st_name = str(st.session_state.get(ostrat_k, "LEAPS Stock Replacement"))
+    if is_sh:
+      # Short Option defaults: 50% Profit Target (buy back at 0.50x credit) & 2.0x Credit Stop-Loss
+      st.session_state[ootgt_k] = round(max(0.01, bp_v * 0.50), 2)
+      st.session_state[oostp_k] = round(max(0.05, bp_v * 2.00), 2)
+    else:
+      stp_mult = 0.78 if st_name.startswith("LEAPS") else 0.65
+      tgt_mult = 1.40 if st_name.startswith("LEAPS") else 1.80
+      st.session_state[oostp_k] = round(max(0.01, bp_v * stp_mult), 2)
+      st.session_state[ootgt_k] = round(max(0.05, bp_v * tgt_mult), 2)
+
+  def _sync_opt_stock_stop():
+    s_in = str(st.session_state.get(osym_k, "")).upper().strip()
+    if s_in:
+      lg = st.session_state.get("last_good_data", {})
+      px_found = float(stock_data_map.get(s_in, {}).get("Price", 0.0) or lg.get(s_in, {}).get("Price", 0.0))
+      if px_found <= 0:
+        q_tmp = _fetch_yf_v8_chart_quote(s_in)
+        if q_tmp and q_tmp.get("Price", 0) > 0:
+          px_found = float(q_tmp["Price"])
+      if px_found > 0:
+        st.session_state[osstp_k] = round(px_found * 0.95, 2)
+
+  strat_choices = [
+    "LEAPS Stock Replacement",
+    "Covered Call (Short)",
+    "Cash-Secured / Short Put",
+    "Short-Term Tactical Bet",
+    "Cheap Vol Directional",
+    "Unusual Volume Sweep"
+  ]
+
+  oc1, oc2, oc3, oc4, oc5, oc6, oc7 = st.columns([1.45, 0.95, 0.85, 1.45, 1.15, 0.95, 0.85])
+  ao_side_raw = oc1.selectbox(
+    "Side",
+    ["BUY OPEN (Long)", "SELL OPEN (Short)"],
+    key=oside_k,
+    on_change=_sync_opt_levels,
+    args=(True,)
+  )
+  is_short_in = ao_side_raw.startswith("SELL")
+  side_code = "SHORT" if is_short_in else "LONG"
+
+  ao_sym = oc2.text_input("Ticker", placeholder="e.g. NVDA", key=osym_k, on_change=_sync_opt_stock_stop).upper().strip()
+  ao_type = oc3.selectbox("Type", ["CALL", "PUT"], key=otype_k, on_change=_sync_opt_levels, args=(True,))
+  ao_strat = oc4.selectbox("Strategy", strat_choices, key=ostrat_k, on_change=_sync_opt_levels)
+  ao_exp_dt = oc5.date_input("Expiry Date", value=(datetime.now().date() + pd.Timedelta(days=30)), key=f"{key_prefix}_exp_dt")
+  ao_strk = oc6.number_input("Strike ($)", min_value=0.5, value=150.0, step=1.0, key=f"{key_prefix}_strk")
+  ao_qty = oc7.number_input("Contracts", min_value=1, value=1, step=1, key=f"{key_prefix}_qty")
+
+  prem_lbl = "Credit Recv ($/sh)" if is_short_in else "Buy Prem ($/sh)"
+  if not is_backfill:
+    r2_c1, r2_c2, r2_c3, r2_c4, r2_c5, r2_c6 = st.columns([1.15, 1.15, 1.15, 1.10, 1.10, 2.0])
+    ao_bprem = r2_c1.number_input(prem_lbl, min_value=0.05, step=0.25, key=obprem_k, on_change=_sync_opt_levels)
+    stp_lbl = "Opt Stop 2x ($)" if is_short_in else "Opt Stop ($/sh)"
+    tgt_lbl = "Opt Tgt 50% ($)" if is_short_in else "Opt Tgt ($/sh)"
+    ao_ostp = r2_c2.number_input(stp_lbl, min_value=0.01, step=0.25, key=oostp_k)
+    ao_otgt = r2_c3.number_input(tgt_lbl, min_value=0.01, step=0.25, key=ootgt_k)
+    ao_sstp = r2_c4.number_input("Stock Stop ($)", min_value=0.01, step=0.5, key=osstp_k)
+    ao_bdt = r2_c5.date_input("Open Date", key=f"{key_prefix}_bdt")
+    ao_rmk = r2_c6.text_input(
+      "Remarks / Thesis",
+      placeholder=("e.g. Covered call on 100 shs to lock income" if is_short_in else "e.g. 0.88 Delta LEAPS or post-earnings call"),
+      key=f"{key_prefix}_rmk"
+    )
+    btn_txt = f"Save {'Short ' if is_short_in else 'Long '}Option Position"
+    if st.button(btn_txt, type="primary", key=f"{key_prefix}_save_btn"):
+      if ao_sym:
+        exp_formatted = ao_exp_dt.strftime("%Y-%m-%d")
+        bdt_formatted = ao_bdt.strftime("%Y-%m-%d")
+        s_curr = float(stock_data_map.get(ao_sym, {}).get("Price", 0.0) or st.session_state.get("last_good_data", {}).get(ao_sym, {}).get("Price", 0.0))
+        if s_curr <= 0:
+          q_now = _fetch_yf_v8_chart_quote(ao_sym)
+          s_curr = float(q_now["Price"]) if (q_now and q_now.get("Price", 0) > 0) else float(ao_strk)
+        new_op = {
+          "id": f"{ao_sym}_{side_code}_{ao_type}_{int(time.time())}",
+          "Side": side_code,
+          "Ticker": ao_sym,
+          "Option_Type": ao_type,
+          "Strategy": ao_strat,
+          "Expiration": exp_formatted,
+          "Strike": float(ao_strk),
+          "Contracts": int(ao_qty),
+          "Buy_Premium": float(ao_bprem),
+          "Buy_Date": bdt_formatted,
+          "Stock_Entry": s_curr,
+          "Stock_Stop": float(ao_sstp),
+          "Stock_Target": round(s_curr * (1.15 if ao_type == "CALL" else 0.88), 2),
+          "Option_Stop": float(ao_ostp),
+          "Option_Target": float(ao_otgt),
+          "HalfSold": False,
+          "Remarks": ao_rmk.strip()
+        }
+        options_positions.append(new_op)
+        ok_p, msg_p = sync_file_to_github(options_positions, OPTIONS_POSITIONS_FILE)
+        act_open = "SELL OPEN" if is_short_in else "BUY OPEN"
+        ok_l, msg_l = log_options_ledger_entry(
+          act_open, ao_sym, ao_type, exp_formatted, ao_strk, ao_qty,
+          ao_bprem, ao_bprem, 0.0, 0.0, ao_ostp, ao_sstp, ao_rmk,
+          dt_str=bdt_formatted, side=side_code
+        )
+        if "Options Radar" in watchlists and ao_sym not in watchlists["Options Radar"]:
+          watchlists["Options Radar"].append(ao_sym)
+          sync_file_to_github(watchlists, DATA_FILE)
+        st.success(f"Logged {act_open}: {ao_qty}x {ao_sym} {exp_formatted} ${ao_strk:g} {ao_type} @ ${ao_bprem:.2f}.")
+        st.rerun()
+      else:
+        st.warning("Please enter a Ticker symbol first.")
+  else:
+    r2_c1, r2_c2, r2_c3, r2_c4, r2_c5 = st.columns([1.15, 1.15, 1.15, 1.15, 2.4])
+    ao_bprem = r2_c1.number_input(prem_lbl, min_value=0.01, step=0.25, key=obprem_k)
+    exit_lbl = "Buy-to-Close ($/sh)" if is_short_in else "Sell-to-Close ($/sh)"
+    ao_xprem = r2_c2.number_input(exit_lbl, min_value=0.0, value=0.0 if is_short_in else float(ao_bprem), step=0.25, key=f"{key_prefix}_xprem")
+    ao_cdt = r2_c3.date_input("Close Date", key=f"{key_prefix}_cdt")
+    prev_usd, prev_pct = calc_option_pnl(ao_bprem, ao_xprem, ao_qty, side=side_code)
+    r2_c4.metric("Realized P&L", f"${prev_usd:+,.2f}", f"{prev_pct:+.1f}%")
+    ao_rmk = r2_c5.text_input("Close Remarks / Note", placeholder="e.g. Backfilled closed call from last night", key=f"{key_prefix}_xrmk")
+    if st.button("Record Closed Option Trade to Ledger", type="primary", key=f"{key_prefix}_save_closed_btn"):
+      if ao_sym:
+        exp_formatted = ao_exp_dt.strftime("%Y-%m-%d")
+        cdt_formatted = ao_cdt.strftime("%Y-%m-%d")
+        act_cl = ("EXPIRED WORTHLESS" if ao_xprem == 0.0 else "BUY TO CLOSE") if is_short_in else ("EXPIRED" if ao_xprem == 0.0 else "CLOSE")
+        log_options_ledger_entry(
+          act_cl, ao_sym, ao_type, exp_formatted, ao_strk, ao_qty,
+          ao_bprem, ao_xprem, prev_usd, prev_pct, 0.0, 0.0,
+          f"{ao_strat} | {ao_rmk}".strip(" |"), dt_str=cdt_formatted, side=side_code
+        )
+        st.success(f"Recorded {act_cl}: {ao_qty}x {ao_sym} {exp_formatted} ${ao_strk:g} {ao_type} | P&L ${prev_usd:+,.2f} ({prev_pct:+.1f}%).")
+        st.rerun()
+      else:
+        st.warning("Please enter a Ticker symbol first.")
+
+
+def render_options_ledger_table(key_prefix="opt_ldg", title="Complete Options Trade Ledger & Excel Export"):
+  st.markdown(f"### {title}")
+  ol_c1, ol_c2 = st.columns([2.2, 1.8])
+  opt_ldg_filter = ol_c1.selectbox(
+    "Filter Options Ledger",
+    ["All Option Records (Open + Closed)", "Closed & Realized P&L Only", "Open / Entry Records Only"],
+    key=f"{key_prefix}_flt"
+  )
+  filtered_ol = []
+  for entry in reversed(options_ledger):
+    act = str(entry.get("Action", ""))
+    is_cl = _is_closed_option_action(act)
+    if opt_ldg_filter == "Closed & Realized P&L Only" and not is_cl:
+      continue
+    if opt_ldg_filter == "Open / Entry Records Only" and is_cl:
+      continue
+    filtered_ol.append({
+      "Date": str(entry.get("Date", ""))[:10],
+      "Side": str(entry.get("Side", "SHORT" if "SELL OPEN" in act or "BUY TO CLOSE" in act else "LONG")),
+      "Action": act,
+      "Ticker": entry.get("Ticker", ""),
+      "Type": entry.get("Option_Type", ""),
+      "Expiration": str(entry.get("Expiration", ""))[:10],
+      "Strike": round(float(entry.get("Strike", 0.0)), 2),
+      "Contracts": int(entry.get("Contracts", 1)),
+      "Entry ($)": round(float(entry.get("Entry_Premium", entry.get("Buy_Premium", 0.0))), 2),
+      "Exit / Live ($)": round(float(entry.get("Exit_Or_Live_Premium", entry.get("Sell_Or_Live_Premium", 0.0))), 2),
+      "Gain / Loss ($)": round(float(entry.get("Gain_Loss_USD", 0.0)), 2),
+      "Gain / Loss (%)": round(float(entry.get("Gain_Loss_Pct", 0.0)), 2),
+      "Remarks": entry.get("Remarks", "")
+    })
+  if filtered_ol:
+    df_oledger = pd.DataFrame(filtered_ol)
+    st.dataframe(df_oledger, use_container_width=True, hide_index=True)
+    tot_ol_pnl = sum(r["Gain / Loss ($)"] for r in filtered_ol if _is_closed_option_action(r["Action"]))
+    ol_c2.metric("Filtered Realized Options P&L", f"${tot_ol_pnl:+,.2f}", f"{len(filtered_ol)} rows")
+    oc_dl1, oc_dl2 = st.columns(2)
+    try:
+      obuf = io.BytesIO()
+      with pd.ExcelWriter(obuf, engine="openpyxl") as writer:
+        df_oledger.to_excel(writer, sheet_name="Options_Ledger", index=False)
+      oc_dl1.download_button(
+        "Download Options Ledger Excel (.xlsx)",
+        data=obuf.getvalue(),
+        file_name=f"options_ledger_{datetime.now().strftime('%Y%m%d')}.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        type="primary",
+        use_container_width=True,
+        key=f"{key_prefix}_dl_opt_xlsx"
+      )
+    except Exception:
+      pass
+    oc_dl2.download_button(
+      "Download Options Ledger CSV (.csv)",
+      data=df_oledger.to_csv(index=False).encode("utf-8"),
+      file_name=f"options_ledger_{datetime.now().strftime('%Y%m%d')}.csv",
+      mime="text/csv",
+      use_container_width=True,
+      key=f"{key_prefix}_dl_opt_csv"
+    )
+  else:
+    st.caption("No option ledger entries matched this filter yet.")
+
+
 def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, key_prefix="ap_opt", show_ledger=True):
-  """Renders Open Options Holdings with inline 'Ask AI: Sell / Hold / Roll?' right below each option card + Options Ledger."""
+  """Renders Open Options Holdings (Long & Short Covered Calls / Short Puts) with inline Ask AI right below each option card."""
   st.subheader(f"Open Options Holdings ({len(options_positions)})")
   if options_positions:
     for idx_o, op in enumerate(options_positions):
       sym = op["Ticker"]
       o_type = op.get("Option_Type", "CALL")
+      side_lbl, side_sign = get_option_position_side(op)
+      is_short = (side_lbl == "SHORT")
       exp_s = str(op.get("Expiration", "N/A"))[:10]
       strk = float(op.get("Strike", 0.0))
       qty = int(op.get("Contracts", 1))
       b_prem = float(op.get("Buy_Premium", 1.0))
-      o_stp = float(op.get("Option_Stop", b_prem * 0.70))
-      o_tgt = float(op.get("Option_Target", b_prem * 1.50))
+      o_stp = float(op.get("Option_Stop", round(b_prem * (2.0 if is_short else 0.70), 2)))
+      o_tgt = float(op.get("Option_Target", round(b_prem * (0.50 if is_short else 1.50), 2)))
       s_stp = float(op.get("Stock_Stop", 0.0))
       s_live = float(stock_data_map.get(sym, {}).get("Price", op.get("Stock_Entry", strk)))
       q_live = live_opt_quotes.get(op["id"], {"Mid": b_prem, "Delta": 0.50, "Theta": -0.05, "DTE": 30, "IV_Pct": 40.0})
       lv_prem = float(q_live.get("Mid", b_prem))
       dte_rem = int(q_live.get("DTE", 30))
-      lv_delta = float(q_live.get("Delta", 0.50))
-      lv_theta_d = float(q_live.get("Theta", 0.0)) * qty * 100.0
+      lv_delta = side_sign * float(q_live.get("Delta", 0.50))
+      lv_theta_d = side_sign * float(q_live.get("Theta", 0.0)) * qty * 100.0
       cost_usd = qty * b_prem * 100.0
       mkt_usd = qty * lv_prem * 100.0
-      pnl_usd = mkt_usd - cost_usd
-      pnl_pct = ((lv_prem - b_prem) / b_prem) * 100.0 if b_prem > 0 else 0.0
+      pnl_usd, pnl_pct = calc_option_pnl(b_prem, lv_prem, qty, side=side_lbl)
       clr_p = "#15803d" if pnl_usd >= 0 else "#b91c1c"
       rmk_o = op.get("Remarks", "") or op.get("Strategy", "")
 
@@ -2010,20 +2386,27 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
         if d_l <= 14:
           earn_badge = f' <span class="badge badge-earn-warn">EARN {d_l}d ({dt_e})</span>'
 
-      cp1, cp2, cp3 = st.columns([1.7, 4.4, 1.9])
+      side_badge = (
+        f"<span class='badge badge-tct-watch'>SHORT {o_type}</span>"
+        if is_short
+        else f"<span class='badge {'badge-tct-buy' if o_type == 'CALL' else 'badge-tct-sell'}'>LONG {o_type}</span>"
+      )
+      entry_hdr = "Credit Recv" if is_short else "Buy Prem"
+      mid_hdr = "Live Mid (BTC)" if is_short else "Live Mid"
+
+      cp1, cp2, cp3 = st.columns([1.75, 4.35, 1.9])
       with cp1:
         st.markdown(
-          f"**<a href='?inspect={sym}' target='_self' class='ticker-link'>{sym}</a> "
-          f"<span class='badge {'badge-tct-buy' if o_type == 'CALL' else 'badge-tct-sell'}'>{o_type}</span>{earn_badge}**<br>"
+          f"**<a href='?inspect={sym}' target='_self' class='ticker-link'>{sym}</a> {side_badge}{earn_badge}**<br>"
           f"<span class='num' style='font-size:0.95rem;font-weight:800;color:#0f291e;'>{exp_s} | ${strk:,.2f}</span><br>"
-          f"<span class='num' style='font-size:0.74rem;color:#475569;'>DTE {dte_rem}d | Delta {lv_delta:.2f} | Theta ${lv_theta_d:+.1f}/d</span>",
+          f"<span class='num' style='font-size:0.74rem;color:#475569;'>DTE {dte_rem}d | Delta {lv_delta:+.2f} | Theta ${lv_theta_d:+.1f}/d</span>",
           unsafe_allow_html=True
         )
       with cp2:
         st.markdown(
           f"<div style='display:flex;justify-content:space-between;padding:6px 10px;background:#ffffff;border-radius:6px;border:1px solid #e2dcd0;font-variant-numeric:tabular-nums;'>"
-          f"<div><span style='font-size:0.68rem;color:#64748b;text-transform:uppercase;'>Buy Prem</span><br><b>${b_prem:,.2f}</b> <span style='font-size:0.72rem;'>({qty}x=${cost_usd:,.0f})</span></div>"
-          f"<div><span style='font-size:0.68rem;color:#64748b;text-transform:uppercase;'>Live Mid</span><br><b>${lv_prem:,.2f}</b> <span style='font-size:0.72rem;'>(${mkt_usd:,.0f})</span></div>"
+          f"<div><span style='font-size:0.68rem;color:#64748b;text-transform:uppercase;'>{entry_hdr}</span><br><b>${b_prem:,.2f}</b> <span style='font-size:0.72rem;'>({qty}x=${cost_usd:,.0f})</span></div>"
+          f"<div><span style='font-size:0.68rem;color:#64748b;text-transform:uppercase;'>{mid_hdr}</span><br><b>${lv_prem:,.2f}</b> <span style='font-size:0.72rem;'>(${mkt_usd:,.0f})</span></div>"
           f"<div><span style='font-size:0.68rem;color:#64748b;text-transform:uppercase;'>Opt Stop</span><br><b style='color:#dc2626;'>${o_stp:,.2f}</b></div>"
           f"<div><span style='font-size:0.68rem;color:#64748b;text-transform:uppercase;'>Opt Target</span><br><b style='color:#059669;'>${o_tgt:,.2f}</b></div>"
           f"<div><span style='font-size:0.68rem;color:#64748b;text-transform:uppercase;'>Unrealized P&L</span><br><b style='color:{clr_p};'>${pnl_usd:+,.2f} ({pnl_pct:+.1f}%)</b></div>"
@@ -2031,29 +2414,43 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
           f"<div style='font-size:0.75rem;color:#334155;margin-top:4px;'><b>Stock:</b> ${s_live:,.2f} (Stop ${s_stp:,.2f}) | <b>Thesis:</b> <i>{rmk_o}</i></div>",
           unsafe_allow_html=True
         )
-        stock_stop_hit = (o_type == "CALL" and s_stp > 0 and s_live <= s_stp) or (o_type == "PUT" and s_stp > 0 and s_live >= s_stp)
-        if lv_prem <= o_stp:
-          st.error(f"OPTION STOP HIT: {sym} ${strk:g} {o_type} (${lv_prem:,.2f}) <= Stop (${o_stp:,.2f}).")
-        elif stock_stop_hit:
-          st.error(f"STOCK STOP HIT: {sym} (${s_live:,.2f}) crossed Stock Stop (${s_stp:,.2f}).")
-        elif lv_prem >= o_tgt and not op.get("HalfSold", False):
-          st.warning(f"TARGET HIT (${lv_prem:,.2f} >= ${o_tgt:,.2f}). Trim 50% or raise stop in Manage Option.")
-        elif "LEAPS" in str(op.get("Strategy", "")) and dte_rem <= 120:
-          st.warning(f"LEAPS ROLL ALERT: {dte_rem} DTE remaining. Roll out to 9-12 months.")
-        elif dte_rem <= 4:
-          st.warning(f"EXPIRATION ALERT: {dte_rem} DTE remaining.")
+        if is_short:
+          if lv_prem >= o_stp:
+            st.error(f"SHORT OPTION STOP HIT: {sym} ${strk:g} {o_type} buyback (${lv_prem:,.2f}) >= Stop (${o_stp:,.2f}).")
+          elif lv_prem <= o_tgt and not op.get("HalfSold", False):
+            st.success(f"50%+ PROFIT TARGET HIT: Buy to Close at ${lv_prem:,.2f} (<= Target ${o_tgt:,.2f}) to lock in gains.")
+          elif o_type == "CALL" and s_live >= strk:
+            st.warning(f"ASSIGNMENT WATCH: {sym} (${s_live:,.2f}) is above your Short Call strike (${strk:,.2f}). Consider rolling up & out or letting shares get called away.")
+          elif o_type == "PUT" and s_live <= strk:
+            st.warning(f"ITM SHORT PUT: {sym} (${s_live:,.2f}) dropped below strike (${strk:,.2f}).")
+          elif dte_rem <= 4:
+            st.warning(f"EXPIRATION ALERT: {dte_rem} DTE remaining.")
+        else:
+          stock_stop_hit = (o_type == "CALL" and s_stp > 0 and s_live <= s_stp) or (o_type == "PUT" and s_stp > 0 and s_live >= s_stp)
+          if lv_prem <= o_stp:
+            st.error(f"OPTION STOP HIT: {sym} ${strk:g} {o_type} (${lv_prem:,.2f}) <= Stop (${o_stp:,.2f}).")
+          elif stock_stop_hit:
+            st.error(f"STOCK STOP HIT: {sym} (${s_live:,.2f}) crossed Stock Stop (${s_stp:,.2f}).")
+          elif lv_prem >= o_tgt and not op.get("HalfSold", False):
+            st.warning(f"TARGET HIT (${lv_prem:,.2f} >= ${o_tgt:,.2f}). Trim 50% or raise stop in Manage Option.")
+          elif "LEAPS" in str(op.get("Strategy", "")) and dte_rem <= 120:
+            st.warning(f"LEAPS ROLL ALERT: {dte_rem} DTE remaining. Roll out to 9-12 months.")
+          elif dte_rem <= 4:
+            st.warning(f"EXPIRATION ALERT: {dte_rem} DTE remaining.")
       with cp3:
         with st.popover("Manage Option", use_container_width=True):
-          st.markdown(f"**Manage `{sym} {exp_s} ${strk:g} {o_type}` ({qty}x)**")
-          ot1, ot2, ot3 = st.tabs(["Sell/Trim", "Trail Stop", "Close/Delete"])
+          st.markdown(f"**Manage `{side_lbl} {sym} {exp_s} ${strk:g} {o_type}` ({qty}x)**")
+          tab1_lbl = "Buy to Close / Trim" if is_short else "Sell/Trim"
+          ot1, ot2, ot3 = st.tabs([tab1_lbl, "Trail Stop", "Close/Delete"])
           with ot1:
-            trim_qty = st.number_input("Contracts to Sell", min_value=1, max_value=max(1, qty), value=max(1, qty // 2), key=f"{key_prefix}_otrim_q_{op['id']}")
-            trim_px = st.number_input("Sell Premium ($/sh)", min_value=0.01, value=float(round(lv_prem, 2)), step=0.25, key=f"{key_prefix}_otrim_px_{op['id']}")
-            new_ostp_after = st.number_input("Raise Option Stop ($/sh)", min_value=0.01, value=float(round(b_prem, 2)), step=0.25, key=f"{key_prefix}_otrim_stp_{op['id']}")
-            if st.button("Execute Partial Option Sale", type="primary", use_container_width=True, key=f"{key_prefix}_otrim_btn_{op['id']}"):
-              r_usd = (trim_px - b_prem) * trim_qty * 100.0
-              r_pct = ((trim_px - b_prem) / b_prem) * 100.0 if b_prem > 0 else 0.0
-              log_options_ledger_entry("SELL PARTIAL", sym, o_type, exp_s, strk, trim_qty, b_prem, trim_px, r_usd, r_pct, new_ostp_after, s_stp, f"Trimmed {trim_qty}x @ ${trim_px:.2f}")
+            trim_qty = st.number_input("Contracts to Close" if is_short else "Contracts to Sell", min_value=1, max_value=max(1, qty), value=max(1, qty // 2), key=f"{key_prefix}_otrim_q_{op['id']}")
+            trim_px = st.number_input("Buy-to-Close Price ($/sh)" if is_short else "Sell Premium ($/sh)", min_value=0.0, value=float(round(lv_prem, 2)), step=0.25, key=f"{key_prefix}_otrim_px_{op['id']}")
+            new_ostp_after = st.number_input("New Option Stop ($/sh)", min_value=0.01, value=float(round(b_prem, 2)), step=0.25, key=f"{key_prefix}_otrim_stp_{op['id']}")
+            btn_trim_lbl = "Execute Partial Buy-to-Close" if is_short else "Execute Partial Option Sale"
+            if st.button(btn_trim_lbl, type="primary", use_container_width=True, key=f"{key_prefix}_otrim_btn_{op['id']}"):
+              r_usd, r_pct = calc_option_pnl(b_prem, trim_px, trim_qty, side=side_lbl)
+              act_part = "BUY TO CLOSE (PARTIAL)" if is_short else "SELL PARTIAL"
+              log_options_ledger_entry(act_part, sym, o_type, exp_s, strk, trim_qty, b_prem, trim_px, r_usd, r_pct, new_ostp_after, s_stp, f"Closed {trim_qty}x @ ${trim_px:.2f}", side=side_lbl)
               rem_q = qty - trim_qty
               if rem_q <= 0:
                 options_positions.pop(idx_o)
@@ -2065,7 +2462,7 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
               st.rerun()
           with ot2:
             upd_ostp = st.number_input("New Option Stop ($/sh)", min_value=0.01, value=float(round(o_stp, 2)), step=0.25, key=f"{key_prefix}_otrail_ostp_{op['id']}")
-            upd_otgt = st.number_input("New Option Target ($/sh)", min_value=0.05, value=float(round(o_tgt, 2)), step=0.5, key=f"{key_prefix}_otrail_otgt_{op['id']}")
+            upd_otgt = st.number_input("New Option Target ($/sh)", min_value=0.01, value=float(round(o_tgt, 2)), step=0.25, key=f"{key_prefix}_otrail_otgt_{op['id']}")
             upd_sstp = st.number_input("New Stock Stop ($)", min_value=0.01, value=float(round(s_stp, 2)), step=0.5, key=f"{key_prefix}_otrail_sstp_{op['id']}")
             if st.button("Save Updated Stops & Target", type="primary", use_container_width=True, key=f"{key_prefix}_otrail_btn_{op['id']}"):
               options_positions[idx_o]["Option_Stop"] = round(float(upd_ostp), 2)
@@ -2074,12 +2471,13 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
               sync_file_to_github(options_positions, OPTIONS_POSITIONS_FILE)
               st.rerun()
           with ot3:
-            close_prem = st.number_input("Full Exit Sell Premium ($/sh)", min_value=0.01, value=float(round(lv_prem, 2)), step=0.25, key=f"{key_prefix}_oclose_px_{op['id']}")
-            close_note = st.text_input("Exit Note", value="Closed option position", key=f"{key_prefix}_oclose_rmk_{op['id']}")
+            close_lbl = "Full Buy-to-Close Price ($0 if expired)" if is_short else "Full Exit Sell Price ($0 if expired)"
+            close_prem = st.number_input(close_lbl, min_value=0.0, value=float(round(lv_prem, 2)), step=0.25, key=f"{key_prefix}_oclose_px_{op['id']}")
+            close_note = st.text_input("Exit Note", value=("Bought to close short option" if is_short else "Closed option position"), key=f"{key_prefix}_oclose_rmk_{op['id']}")
             if st.button("Close Option Position & Log", type="primary", use_container_width=True, key=f"{key_prefix}_oclose_btn_{op['id']}"):
-              r_usd = (close_prem - b_prem) * qty * 100.0
-              r_pct = ((close_prem - b_prem) / b_prem) * 100.0 if b_prem > 0 else 0.0
-              log_options_ledger_entry("CLOSE", sym, o_type, exp_s, strk, qty, b_prem, close_prem, r_usd, r_pct, o_stp, s_stp, f"{rmk_o} | {close_note}".strip(" |"))
+              r_usd, r_pct = calc_option_pnl(b_prem, close_prem, qty, side=side_lbl)
+              act_cl = ("EXPIRED WORTHLESS" if close_prem == 0.0 else "BUY TO CLOSE") if is_short else ("EXPIRED" if close_prem == 0.0 else "CLOSE")
+              log_options_ledger_entry(act_cl, sym, o_type, exp_s, strk, qty, b_prem, close_prem, r_usd, r_pct, o_stp, s_stp, f"{rmk_o} | {close_note}".strip(" |"), side=side_lbl)
               options_positions.pop(idx_o)
               sync_file_to_github(options_positions, OPTIONS_POSITIONS_FILE)
               st.rerun()
@@ -2089,7 +2487,7 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
               st.rerun()
 
         is_ai_open = (st.session_state.get("active_opt_ai_id") == op["id"])
-        ai_btn_lbl = "Hide AI Advisor" if is_ai_open else "Ask AI: Sell / Hold / Roll?"
+        ai_btn_lbl = "Hide AI Advisor" if is_ai_open else ("Ask AI: Close / Roll / Hold?" if is_short else "Ask AI: Sell / Hold / Roll?")
         if st.button(ai_btn_lbl, key=f"{key_prefix}_ask_ai_{op['id']}", use_container_width=True):
           if is_ai_open:
             st.session_state["active_opt_ai_id"] = None
@@ -2099,11 +2497,19 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
             if op["id"] not in opt_chats or not opt_chats[op["id"]]:
               opt_ctx = _build_single_option_ai_context(op, stock_data_map, live_opt_quotes, earnings_map)
               _, m_id, _, t_lvl, ws_en = get_active_ai_config()
-              init_q = (
-                f"Audit my open {qty}x {sym} {exp_s} ${strk:g} {o_type} position right now (Entry ${b_prem:.2f}, Live Mid ${lv_prem:.2f}, P&L {pnl_pct:+.1f}%, {dte_rem} DTE). "
-                "Should I SELL NOW, TRIM 50% & RAISE STOP, HOLD, or ROLL OUT? Factor in live Greeks (Delta/Theta), IV vs 30D RV, upcoming earnings, and underlying support/resistance. Give exact exit/stop/target levels."
-              )
-              with st.spinner(f"Evaluating {sym} ${strk:g} {o_type}..."):
+              if is_short:
+                init_q = (
+                  f"Audit my open SHORT {qty}x {sym} {exp_s} ${strk:g} {o_type} ({op.get('Strategy', 'Short Option')}) right now "
+                  f"(Credit Received ${b_prem:.2f}, Current Buy-to-Close Mid ${lv_prem:.2f}, P&L {pnl_pct:+.1f}%, {dte_rem} DTE). "
+                  "Should I BUY TO CLOSE NOW (lock in profit), ROLL UP & OUT, HOLD TO EXPIRATION, or CUT AT STOP? "
+                  "Factor in assignment risk, upcoming earnings, Theta decay, IV/RV, and underlying support/resistance."
+                )
+              else:
+                init_q = (
+                  f"Audit my open LONG {qty}x {sym} {exp_s} ${strk:g} {o_type} position right now (Entry ${b_prem:.2f}, Live Mid ${lv_prem:.2f}, P&L {pnl_pct:+.1f}%, {dte_rem} DTE). "
+                  "Should I SELL NOW, TRIM 50% & RAISE STOP, HOLD, or ROLL OUT? Factor in live Greeks (Delta/Theta), IV vs 30D RV, upcoming earnings, and underlying support/resistance. Give exact exit/stop/target levels."
+                )
+              with st.spinner(f"Evaluating {side_lbl} {sym} ${strk:g} {o_type}..."):
                 ans_init = query_gemini_copilot(init_q, [], opt_ctx, model_pref=m_id, thinking_level=t_lvl, enable_search=ws_en)
               opt_chats[op["id"]] = [{"role": "assistant", "content": ans_init}]
               st.session_state["option_card_chats"] = opt_chats
@@ -2117,7 +2523,7 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
           f'<div style="background:#ffffff;border:1.5px solid #0f291e;border-left:4px solid #c5a059;'
           f'border-radius:8px;padding:10px 14px;margin:6px 0 8px 0;">'
           f'<div style="font-size:0.74rem;font-weight:800;color:#0f291e;text-transform:uppercase;letter-spacing:0.04em;margin-bottom:6px;">'
-          f'INLINE OPTION EXIT & ROLL ADVISOR — {sym} {exp_s} ${strk:g} {o_type} (Mid ${lv_prem:.2f} | {pnl_pct:+.1f}% | {dte_rem} DTE)</div>',
+          f'INLINE OPTION EXIT & ROLL ADVISOR — {side_lbl} {sym} {exp_s} ${strk:g} {o_type} (Mid ${lv_prem:.2f} | {pnl_pct:+.1f}% | {dte_rem} DTE)</div>',
           unsafe_allow_html=True
         )
         for msg_item in c_hist:
@@ -2129,7 +2535,7 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
           f_c1, f_c2 = st.columns([5.6, 1.2])
           follow_q = f_c1.text_input(
             "Follow-up",
-            placeholder=f"Ask follow-up on {sym} ${strk:g} {o_type} (e.g. What if it drops to ${s_stp:.2f}? Should I roll to next month?)",
+            placeholder=f"Ask follow-up on {side_lbl} {sym} ${strk:g} {o_type} (e.g. Should I roll up & out to next month?)",
             label_visibility="collapsed"
           )
           sub_f = f_c2.form_submit_button("Ask AI", type="primary", use_container_width=True)
@@ -2147,43 +2553,17 @@ def render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, k
 
       st.markdown("<hr style='margin:6px 0;'>", unsafe_allow_html=True)
   else:
-    st.info("No open option contracts tracked yet. Use the 'Log Option Buy' tab above (or Options -> Preset Matrix) to record an option trade.")
+    st.info("No open option contracts tracked yet. Use the 'Log Option (Buy / Sell)' tab above to record a Long Option, Covered Call, or Short Put.")
 
   if show_ledger:
-    st.markdown("### Complete Options Trade Ledger & Excel Export")
-    if options_ledger:
-      df_oledger = pd.DataFrame(list(reversed(options_ledger)))
-      st.dataframe(df_oledger, use_container_width=True, hide_index=True)
-      oc_dl1, oc_dl2 = st.columns(2)
-      try:
-        obuf = io.BytesIO()
-        with pd.ExcelWriter(obuf, engine="openpyxl") as writer:
-          df_oledger.to_excel(writer, sheet_name="Options_Ledger", index=False)
-        oc_dl1.download_button(
-          "Download Options Ledger Excel (.xlsx)",
-          data=obuf.getvalue(),
-          file_name=f"options_ledger_{datetime.now().strftime('%Y%m%d')}.xlsx",
-          mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          type="primary",
-          use_container_width=True,
-          key=f"{key_prefix}_dl_opt_xlsx"
-        )
-      except Exception:
-        pass
-      oc_dl2.download_button(
-        "Download Options Ledger CSV (.csv)",
-        data=df_oledger.to_csv(index=False).encode("utf-8"),
-        file_name=f"options_ledger_{datetime.now().strftime('%Y%m%d')}.csv",
-        mime="text/csv",
-        use_container_width=True,
-        key=f"{key_prefix}_dl_opt_csv"
-      )
-    else:
-      st.caption("No historical option ledger entries recorded yet.")
+    render_options_ledger_table(key_prefix=f"{key_prefix}_ol", title="Complete Options Trade Ledger & Excel Export")
 
 
 def render_active_positions_manager(key_prefix="ap"):
   st.markdown("<h1>Active Portfolio & Trade Ledger</h1>", unsafe_allow_html=True)
+  if st.session_state.get("last_sync_warning"):
+    st.warning(st.session_state["last_sync_warning"])
+
   pos_syms = [p["Ticker"] for p in positions]
   opt_syms = [op["Ticker"] for op in options_positions]
   all_syms = list(dict.fromkeys(pos_syms + opt_syms))
@@ -2199,31 +2579,36 @@ def render_active_positions_manager(key_prefix="ap"):
   daily_pct = (daily_pnl / prev_port_val * 100.0) if prev_port_val > 0 else 0.0
   unreal_pnl = tot_value - tot_invested
   unreal_pct = (unreal_pnl / tot_invested * 100.0) if tot_invested > 0 else 0.0
-  realized_total = sum(float(x.get("Gain_Loss_USD", 0.0)) for x in trade_ledger if x.get("Action") in ("SELL PARTIAL", "CLOSE"))
+  stock_realized_total = sum(float(x.get("Gain_Loss_USD", 0.0)) for x in trade_ledger if x.get("Action") in ("SELL PARTIAL", "CLOSE"))
+  opt_realized_total = sum(float(x.get("Gain_Loss_USD", 0.0)) for x in options_ledger if _is_closed_option_action(x.get("Action", "")))
+  combined_realized_total = stock_realized_total + opt_realized_total
 
-  tot_opt_cost = 0.0
-  tot_opt_val = 0.0
+  tot_opt_notional = 0.0
+  tot_opt_net_val = 0.0
+  opt_unreal_pnl = 0.0
   for op in options_positions:
     q_info = live_opt_quotes.get(op["id"], {"Mid": op.get("Buy_Premium", 1.0)})
     qty_o = int(op.get("Contracts", 1))
     bp_o = float(op.get("Buy_Premium", 1.0))
     lv_o = float(q_info.get("Mid", bp_o))
-    tot_opt_cost += qty_o * bp_o * 100.0
-    tot_opt_val += qty_o * lv_o * 100.0
-  opt_unreal_pnl = tot_opt_val - tot_opt_cost
-  opt_unreal_pct = (opt_unreal_pnl / tot_opt_cost * 100.0) if tot_opt_cost > 0 else 0.0
+    s_lbl, s_sign = get_option_position_side(op)
+    tot_opt_notional += qty_o * bp_o * 100.0
+    tot_opt_net_val += s_sign * qty_o * lv_o * 100.0
+    p_u, _ = calc_option_pnl(bp_o, lv_o, qty_o, side=s_lbl)
+    opt_unreal_pnl += p_u
+  opt_unreal_pct = (opt_unreal_pnl / tot_opt_notional * 100.0) if tot_opt_notional > 0 else 0.0
 
   m1, m2, m3, m4, m5, m6 = st.columns(6)
   m1.metric("Stocks Invested", f"${tot_invested:,.2f}")
   m2.metric("Stocks Market Value", f"${tot_value:,.2f}")
   m3.metric("Stocks Today P&L", f"${daily_pnl:+,.2f}", f"{daily_pct:+.2f}%")
   m4.metric("Stocks Unrealized P&L", f"${unreal_pnl:+,.2f}", f"{unreal_pct:+.2f}%")
-  m5.metric("Options Value / P&L", f"${tot_opt_val:,.0f}", f"${opt_unreal_pnl:+,.0f} ({opt_unreal_pct:+.1f}%)")
-  m6.metric("Closed Stocks P&L", f"${realized_total:+,.2f}")
+  m5.metric("Options Net Val / P&L", f"${tot_opt_net_val:+,.0f}", f"${opt_unreal_pnl:+,.0f} ({opt_unreal_pct:+.1f}%)")
+  m6.metric("Combined Closed P&L", f"${combined_realized_total:+,.2f}", f"Stk ${stock_realized_total:+,.0f} | Opt ${opt_realized_total:+,.0f}")
 
-  # Unified Stock & Option Trade Logger with Auto-Calculating 5% Default Stop-Loss
-  with st.expander("Log a New Trade (Stock Buy or Option Buy)", expanded=(not bool(positions) and not bool(options_positions))):
-    log_tab_stk, log_tab_opt = st.tabs(["Log Stock Buy (Auto 5% Stop)", "Log Option Buy (Calls / Puts)"])
+  # Unified Stock & Option Trade Logger (Long & Short Covered Calls / Short Puts + Backfill Closed)
+  with st.expander("Log a New Trade (Stock Buy or Option Buy / Sell / Backfill)", expanded=(not bool(positions) and not bool(options_positions))):
+    log_tab_stk, log_tab_opt = st.tabs(["Log Stock Buy (Auto 5% Stop)", "Log Option (Buy / Sell Covered Call / Backfill)"])
 
     with log_tab_stk:
       px_k = f"{key_prefix}_npx"
@@ -2278,92 +2663,7 @@ def render_active_positions_manager(key_prefix="ap"):
           st.rerun()
 
     with log_tab_opt:
-      osym_k = f"{key_prefix}_opt_sym"
-      ostrat_k = f"{key_prefix}_opt_strat"
-      obprem_k = f"{key_prefix}_opt_bprem"
-      oostp_k = f"{key_prefix}_opt_ostp"
-      ootgt_k = f"{key_prefix}_opt_otgt"
-      osstp_k = f"{key_prefix}_opt_sstp"
-
-      if obprem_k not in st.session_state:
-        st.session_state[obprem_k] = 15.0
-      if oostp_k not in st.session_state:
-        st.session_state[oostp_k] = 11.70
-      if ootgt_k not in st.session_state:
-        st.session_state[ootgt_k] = 21.00
-      if osstp_k not in st.session_state:
-        st.session_state[osstp_k] = 95.00
-
-      def _sync_opt_levels():
-        bp_v = float(st.session_state.get(obprem_k, 15.0) or 15.0)
-        st_name = str(st.session_state.get(ostrat_k, "LEAPS Stock Replacement"))
-        stp_mult = 0.78 if st_name.startswith("LEAPS") else 0.65
-        tgt_mult = 1.40 if st_name.startswith("LEAPS") else 1.80
-        st.session_state[oostp_k] = round(max(0.01, bp_v * stp_mult), 2)
-        st.session_state[ootgt_k] = round(max(0.05, bp_v * tgt_mult), 2)
-
-      def _sync_opt_stock_stop():
-        s_in = str(st.session_state.get(osym_k, "")).upper().strip()
-        if s_in:
-          lg = st.session_state.get("last_good_data", {})
-          px_found = float(data_dict.get(s_in, {}).get("Price", 0.0) or lg.get(s_in, {}).get("Price", 0.0))
-          if px_found <= 0:
-            q_tmp = _fetch_yf_v8_chart_quote(s_in)
-            if q_tmp and q_tmp.get("Price", 0) > 0:
-              px_found = float(q_tmp["Price"])
-          if px_found > 0:
-            st.session_state[osstp_k] = round(px_found * 0.95, 2)
-
-      oc1, oc2, oc3, oc4, oc5, oc6 = st.columns([1.1, 0.9, 1.5, 1.2, 1.0, 1.0])
-      ao_sym = oc1.text_input("Ticker", placeholder="e.g. NVDA", key=osym_k, on_change=_sync_opt_stock_stop).upper().strip()
-      ao_type = oc2.selectbox("Type", ["CALL", "PUT"], key=f"{key_prefix}_opt_type")
-      ao_strat = oc3.selectbox("Strategy", ["LEAPS Stock Replacement", "Cheap Vol Directional", "Unusual Volume Sweep", "Short-Term Tactical Bet"], key=ostrat_k, on_change=_sync_opt_levels)
-      ao_exp_dt = oc4.date_input("Expiry Date", value=(datetime.now().date() + pd.Timedelta(days=30)), key=f"{key_prefix}_opt_exp_dt")
-      ao_strk = oc5.number_input("Strike ($)", min_value=0.5, value=150.0, step=1.0, key=f"{key_prefix}_opt_strk")
-      ao_qty = oc6.number_input("Contracts", min_value=1, value=1, step=1, key=f"{key_prefix}_opt_qty")
-
-      oc7, oc8, oc9, oc10, oc11, oc12 = st.columns([1.1, 1.1, 1.1, 1.1, 1.1, 2.0])
-      ao_bprem = oc7.number_input("Buy Prem ($/sh)", min_value=0.05, step=0.25, key=obprem_k, on_change=_sync_opt_levels)
-      ao_ostp = oc8.number_input("Opt Stop ($/sh)", min_value=0.01, step=0.25, key=oostp_k)
-      ao_otgt = oc9.number_input("Opt Tgt ($/sh)", min_value=0.05, step=0.25, key=ootgt_k)
-      ao_sstp = oc10.number_input("Stock Stop ($)", min_value=0.01, step=0.5, key=osstp_k)
-      ao_bdt = oc11.date_input("Buy Date", key=f"{key_prefix}_opt_bdt")
-      ao_rmk = oc12.text_input("Remarks / Thesis", placeholder="e.g. 0.88 Delta LEAPS or post-earnings call", key=f"{key_prefix}_opt_rmk")
-
-      if st.button("Save Option Trade", type="primary", key=f"{key_prefix}_opt_save_btn"):
-        if ao_sym:
-          exp_formatted = ao_exp_dt.strftime("%Y-%m-%d")
-          bdt_formatted = ao_bdt.strftime("%Y-%m-%d")
-          s_curr = float(data_dict.get(ao_sym, {}).get("Price", 0.0) or st.session_state.get("last_good_data", {}).get(ao_sym, {}).get("Price", 0.0))
-          if s_curr <= 0:
-            q_now = _fetch_yf_v8_chart_quote(ao_sym)
-            s_curr = float(q_now["Price"]) if (q_now and q_now.get("Price", 0) > 0) else float(ao_strk)
-          new_op = {
-            "id": f"{ao_sym}_{ao_type}_{int(time.time())}",
-            "Ticker": ao_sym,
-            "Option_Type": ao_type,
-            "Strategy": ao_strat,
-            "Expiration": exp_formatted,
-            "Strike": float(ao_strk),
-            "Contracts": int(ao_qty),
-            "Buy_Premium": float(ao_bprem),
-            "Buy_Date": bdt_formatted,
-            "Stock_Entry": s_curr,
-            "Stock_Stop": float(ao_sstp),
-            "Stock_Target": round(s_curr * (1.15 if ao_type == "CALL" else 0.88), 2),
-            "Option_Stop": float(ao_ostp),
-            "Option_Target": float(ao_otgt),
-            "HalfSold": False,
-            "Remarks": ao_rmk.strip()
-          }
-          options_positions.append(new_op)
-          sync_file_to_github(options_positions, OPTIONS_POSITIONS_FILE)
-          log_options_ledger_entry("BUY OPEN", ao_sym, ao_type, exp_formatted, ao_strk, ao_qty, ao_bprem, ao_bprem, 0.0, 0.0, ao_ostp, ao_sstp, ao_rmk, dt_str=bdt_formatted)
-          if "Options Radar" in watchlists and ao_sym not in watchlists["Options Radar"]:
-            watchlists["Options Radar"].append(ao_sym)
-            sync_file_to_github(watchlists, DATA_FILE)
-          st.success(f"Logged {ao_qty}x {ao_sym} {exp_formatted} ${ao_strk:g} {ao_type} @ ${ao_bprem:.2f}.")
-          st.rerun()
+      render_option_trade_logger(data_dict, key_prefix=f"{key_prefix}_opt_log")
 
   st.markdown("---")
   st.subheader(f"Open Stock Holdings ({len(positions)})")
@@ -2541,87 +2841,122 @@ def render_active_positions_manager(key_prefix="ap"):
   st.markdown("---")
   render_open_options_section(data_dict, live_opt_quotes, earnings_map, key_prefix=f"{key_prefix}_opts", show_ledger=False)
 
-  st.markdown("### Complete Stock Trade Ledger & Excel Export")
-  lc1, lc2, lc3 = st.columns([1.4, 1.4, 2.2])
+  # Unified Filterable Trade Ledger (Stocks + Options Together) + 4-Sheet Excel Export
+  st.markdown("---")
+  st.markdown("### Unified Trade Ledger (Stocks + Options) & Excel Export")
+  lc1, lc2, lc3, lc4 = st.columns([1.2, 1.2, 1.6, 2.0])
   default_start = datetime(2025, 1, 1).date()
   default_end = datetime.now().date()
   from_dt = lc1.date_input("From Date", value=default_start, key=f"{key_prefix}_lfrom")
   to_dt = lc2.date_input("To Date", value=default_end, key=f"{key_prefix}_lto")
-  ledger_filter = lc3.selectbox(
-    "Filter Ledger View",
-    ["All Records (Open Positions + Closed/Historical)", "Open Positions Only", "Closed & Partial Sales Only", "Buys & Adds Only"],
+  asset_filter = lc3.selectbox(
+    "Asset Class",
+    ["All Trades (Stocks + Options)", "Options Only", "Stocks Only"],
+    key=f"{key_prefix}_lasset"
+  )
+  ledger_filter = lc4.selectbox(
+    "Record Filter",
+    ["All Records (Open + Closed)", "Closed & Realized P&L Only", "Open / Entry Records Only"],
     key=f"{key_prefix}_lflt"
   )
-  combined_rows = []
+
   from_str, to_str = from_dt.strftime("%Y-%m-%d"), to_dt.strftime("%Y-%m-%d")
-  if ledger_filter in ("All Records (Open Positions + Closed/Historical)", "Open Positions Only"):
-    for p in positions:
-      b_dt = str(p.get("BuyDate", datetime.now().strftime("%Y-%m-%d")))[:10]
-      if from_str <= b_dt <= to_str:
-        sym = p["Ticker"]
-        bp = float(p["BuyPrice"])
-        shs = int(p["Shares"])
-        lv_px = float(data_dict.get(sym, {}).get("Price", bp))
-        u_pnl = (lv_px - bp) * shs
-        u_pct = ((lv_px - bp) / bp) * 100.0 if bp > 0 else 0.0
-        combined_rows.append({
-          "Date": b_dt,
-          "Status / Action": "OPEN POSITION",
-          "Ticker": sym,
-          "Shares": shs,
-          "Buy Price ($)": round(bp, 2),
-          "Sell / Live Price ($)": round(lv_px, 2),
-          "Gain / Loss ($)": round(u_pnl, 2),
-          "Gain / Loss (%)": round(u_pct, 2),
-          "Stop-Loss ($)": round(float(p.get("StopLoss", 0.0)), 2),
-          "Remarks / Thesis": p.get("Remarks", "")
-        })
-  if ledger_filter != "Open Positions Only":
+  unified_rows = []
+  stock_export_rows = []
+  option_export_rows = []
+
+  # 1. Stocks Ledger Records
+  if asset_filter in ("All Trades (Stocks + Options)", "Stocks Only"):
     for entry in reversed(trade_ledger):
       e_dt = str(entry.get("Date", ""))[:10]
-      act = entry.get("Action", "BUY")
+      act = str(entry.get("Action", "BUY"))
       if not (from_str <= e_dt <= to_str):
         continue
-      if ledger_filter == "Closed & Partial Sales Only" and act not in ("SELL PARTIAL", "CLOSE"):
+      is_cl = act in ("SELL PARTIAL", "CLOSE")
+      if ledger_filter == "Closed & Realized P&L Only" and not is_cl:
         continue
-      if ledger_filter == "Buys & Adds Only" and act not in ("BUY", "ADD"):
+      if ledger_filter == "Open / Entry Records Only" and is_cl:
         continue
-      combined_rows.append({
+      r_stk = {
         "Date": e_dt,
-        "Status / Action": act,
+        "Asset": "STOCK",
+        "Side": "LONG",
+        "Action": act,
         "Ticker": entry.get("Ticker", ""),
-        "Shares": int(entry.get("Shares", 0)),
-        "Buy Price ($)": round(float(entry.get("BuyPrice", 0.0)), 2),
-        "Sell / Live Price ($)": round(float(entry["SellPrice"]), 2) if entry.get("SellPrice") is not None else round(float(entry.get("BuyPrice", 0.0)), 2),
+        "Contract / Detail": "Shares",
+        "Qty": int(entry.get("Shares", 0)),
+        "Entry ($)": round(float(entry.get("BuyPrice", 0.0)), 2),
+        "Exit / Live ($)": round(float(entry["SellPrice"]), 2) if entry.get("SellPrice") is not None else round(float(entry.get("BuyPrice", 0.0)), 2),
         "Gain / Loss ($)": round(float(entry.get("Gain_Loss_USD", 0.0)), 2),
         "Gain / Loss (%)": round(float(entry.get("Gain_Loss_Pct", 0.0)), 2),
-        "Stop-Loss ($)": round(float(entry.get("StopLoss", 0.0)), 2),
-        "Remarks / Thesis": entry.get("Remarks", "")
-      })
-  if combined_rows:
-    df_ledger = pd.DataFrame(combined_rows)
-    st.dataframe(df_ledger, use_container_width=True, hide_index=True)
-    tot_gl = df_ledger["Gain / Loss ($)"].sum()
-    st.markdown(f"**Filtered Period Net Gain / Loss:** `${tot_gl:+,.2f}` across `{len(df_ledger)}` records.")
+        "Remarks": entry.get("Remarks", "")
+      }
+      unified_rows.append(r_stk)
+      stock_export_rows.append(r_stk)
+
+  # 2. Options Ledger Records (Both OPEN and CLOSED/PARTIAL/EXPIRED)
+  if asset_filter in ("All Trades (Stocks + Options)", "Options Only"):
+    for entry in reversed(options_ledger):
+      e_dt = str(entry.get("Date", ""))[:10]
+      act = str(entry.get("Action", "BUY OPEN"))
+      if not (from_str <= e_dt <= to_str):
+        continue
+      is_cl = _is_closed_option_action(act)
+      if ledger_filter == "Closed & Realized P&L Only" and not is_cl:
+        continue
+      if ledger_filter == "Open / Entry Records Only" and is_cl:
+        continue
+      side_e = str(entry.get("Side", "SHORT" if ("SELL OPEN" in act or "BUY TO CLOSE" in act) else "LONG"))
+      r_opt = {
+        "Date": e_dt,
+        "Asset": "OPTION",
+        "Side": side_e,
+        "Action": act,
+        "Ticker": entry.get("Ticker", ""),
+        "Contract / Detail": f"{str(entry.get('Expiration', ''))[:10]} ${float(entry.get('Strike', 0.0)):g} {entry.get('Option_Type', '')}",
+        "Qty": int(entry.get("Contracts", 1)),
+        "Entry ($)": round(float(entry.get("Entry_Premium", entry.get("Buy_Premium", 0.0))), 2),
+        "Exit / Live ($)": round(float(entry.get("Exit_Or_Live_Premium", entry.get("Sell_Or_Live_Premium", 0.0))), 2),
+        "Gain / Loss ($)": round(float(entry.get("Gain_Loss_USD", 0.0)), 2),
+        "Gain / Loss (%)": round(float(entry.get("Gain_Loss_Pct", 0.0)), 2),
+        "Remarks": entry.get("Remarks", "")
+      }
+      unified_rows.append(r_opt)
+      option_export_rows.append(r_opt)
+
+  if unified_rows:
+    unified_rows.sort(key=lambda x: x["Date"], reverse=True)
+    df_unified = pd.DataFrame(unified_rows)
+    st.dataframe(df_unified, use_container_width=True, hide_index=True)
+    filt_realized_usd = sum(
+      r["Gain / Loss ($)"] for r in unified_rows
+      if (r["Asset"] == "STOCK" and r["Action"] in ("SELL PARTIAL", "CLOSE")) or (r["Asset"] == "OPTION" and _is_closed_option_action(r["Action"]))
+    )
+    st.markdown(f"**Filtered Period Closed Realized P&L:** `${filt_realized_usd:+,.2f}` across `{len(df_unified)}` records.")
     dl_c1, dl_c2 = st.columns(2)
     try:
       excel_buf = io.BytesIO()
       with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
-        df_ledger.to_excel(writer, sheet_name="Trade_Ledger", index=False)
+        df_unified.to_excel(writer, sheet_name="Unified_Ledger", index=False)
+        if stock_export_rows:
+          pd.DataFrame(stock_export_rows).to_excel(writer, sheet_name="Stock_Ledger", index=False)
+        if option_export_rows:
+          pd.DataFrame(option_export_rows).to_excel(writer, sheet_name="Options_Ledger", index=False)
         summary_df = pd.DataFrame([
           {"Metric": "Report Date Interval", "Value": f"{from_str} to {to_str}"},
-          {"Metric": "Total Invested Cost (Open)", "Value": round(tot_invested, 2)},
-          {"Metric": "Current Market Value (Open)", "Value": round(tot_value, 2)},
-          {"Metric": "Today's Daily Portfolio Gain ($)", "Value": round(daily_pnl, 2)},
-          {"Metric": "Total Unrealized P&L ($)", "Value": round(unreal_pnl, 2)},
-          {"Metric": "Total Closed Realized P&L ($)", "Value": round(realized_total, 2)},
-          {"Metric": "Combined Net P&L ($)", "Value": round(unreal_pnl + realized_total, 2)}
+          {"Metric": "Total Stocks Invested Cost (Open)", "Value": round(tot_invested, 2)},
+          {"Metric": "Total Stocks Market Value (Open)", "Value": round(tot_value, 2)},
+          {"Metric": "Stocks Unrealized P&L ($)", "Value": round(unreal_pnl, 2)},
+          {"Metric": "Options Unrealized P&L ($)", "Value": round(opt_unreal_pnl, 2)},
+          {"Metric": "Closed Stocks Realized P&L ($)", "Value": round(stock_realized_total, 2)},
+          {"Metric": "Closed Options Realized P&L ($)", "Value": round(opt_realized_total, 2)},
+          {"Metric": "Combined Closed Realized P&L ($)", "Value": round(combined_realized_total, 2)}
         ])
         summary_df.to_excel(writer, sheet_name="Portfolio_Summary", index=False)
       dl_c1.download_button(
-        "Download Stock Ledger Excel (.xlsx)",
+        "Download Unified Ledger Excel (.xlsx)",
         data=excel_buf.getvalue(),
-        file_name=f"trade_ledger_{from_str}_to_{to_str}.xlsx",
+        file_name=f"unified_trade_ledger_{from_str}_to_{to_str}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary",
         use_container_width=True,
@@ -2630,72 +2965,18 @@ def render_active_positions_manager(key_prefix="ap"):
     except Exception:
       pass
     dl_c2.download_button(
-      "Download Stock Ledger CSV (.csv)",
-      data=df_ledger.to_csv(index=False).encode("utf-8"),
-      file_name=f"trade_ledger_{from_str}_to_{to_str}.csv",
+      "Download Unified Ledger CSV (.csv)",
+      data=df_unified.to_csv(index=False).encode("utf-8"),
+      file_name=f"unified_trade_ledger_{from_str}_to_{to_str}.csv",
       mime="text/csv",
       use_container_width=True,
       key=f"{key_prefix}_dl_csv"
     )
   else:
-    st.caption("No stock ledger entries found in the selected date range.")
-
-  st.markdown("---")
-  st.markdown("### Complete Options Trade Ledger & Excel Export")
-  if options_ledger:
-    df_oledger = pd.DataFrame(list(reversed(options_ledger)))
-    st.dataframe(df_oledger, use_container_width=True, hide_index=True)
-    oc_dl1, oc_dl2 = st.columns(2)
-    try:
-      obuf = io.BytesIO()
-      with pd.ExcelWriter(obuf, engine="openpyxl") as writer:
-        df_oledger.to_excel(writer, sheet_name="Options_Ledger", index=False)
-      oc_dl1.download_button(
-        "Download Options Ledger Excel (.xlsx)",
-        data=obuf.getvalue(),
-        file_name=f"options_ledger_{datetime.now().strftime('%Y%m%d')}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",
-        use_container_width=True,
-        key=f"{key_prefix}_dl_opt_xlsx"
-      )
-    except Exception:
-      pass
-    oc_dl2.download_button(
-      "Download Options Ledger CSV (.csv)",
-      data=df_oledger.to_csv(index=False).encode("utf-8"),
-      file_name=f"options_ledger_{datetime.now().strftime('%Y%m%d')}.csv",
-      mime="text/csv",
-      use_container_width=True,
-      key=f"{key_prefix}_dl_opt_csv"
-    )
-  else:
-    st.caption("No historical option ledger entries recorded yet.")
+    st.caption("No stock or option ledger entries found matching these filters. Use 'Log Already-Closed Option Trade' above to backfill any past trades.")
 
 
 # --- 5 OPTION SAMURAI PRESETS (PARALLEL ENGINE + SCENARIO OPTIMIZER + EARNINGS GUARD) ---
-def log_options_ledger_entry(action_type, ticker, opt_type, exp_str, strike, contracts, buy_prem, sell_prem, pnl_dollar, pnl_pct, opt_stop, stock_stop, remarks, dt_str=None):
-  entry = {
-    "Date": dt_str or datetime.now().strftime("%Y-%m-%d"),
-    "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
-    "Action": action_type,
-    "Ticker": ticker,
-    "Option_Type": opt_type,
-    "Expiration": str(exp_str)[:10],
-    "Strike": round(float(strike), 2),
-    "Contracts": int(contracts),
-    "Buy_Premium": round(float(buy_prem), 2),
-    "Sell_Or_Live_Premium": round(float(sell_prem), 2) if sell_prem is not None else round(float(buy_prem), 2),
-    "Gain_Loss_USD": round(float(pnl_dollar), 2) if pnl_dollar is not None else 0.0,
-    "Gain_Loss_Pct": round(float(pnl_pct), 2) if pnl_pct is not None else 0.0,
-    "Option_Stop": round(float(opt_stop), 2) if opt_stop is not None else 0.0,
-    "Stock_Stop": round(float(stock_stop), 2) if stock_stop is not None else 0.0,
-    "Remarks": str(remarks or "").strip()
-  }
-  options_ledger.append(entry)
-  sync_file_to_github(options_ledger, OPTIONS_LEDGER_FILE)
-
-
 def _fetch_yf_v7_options_json(sym, exp_epoch=None):
   """Direct lightweight fallback to Yahoo Finance v7/finance/options endpoint."""
   hdrs = {
@@ -3543,7 +3824,8 @@ def render_options_cockpit_tab():
           )
           if st.button(f"Log {chosen_row['Ticker']} ${chosen_row['Strike']:g} {chosen_row['Type']} to Active Options", type="primary", use_container_width=True, key="log_sel_matrix_opt"):
             new_opt = {
-              "id": f"{chosen_row['Ticker']}_{chosen_row['Type']}_{int(time.time())}",
+              "id": f"{chosen_row['Ticker']}_LONG_{chosen_row['Type']}_{int(time.time())}",
+              "Side": "LONG",
               "Ticker": chosen_row["Ticker"],
               "Option_Type": chosen_row["Type"],
               "Strategy": chosen_row["Preset"],
@@ -3658,74 +3940,32 @@ def render_options_cockpit_tab():
 
   with opt_tab3:
     st.markdown("### Active Options Positions & Rule Enforcer")
-    tot_opt_cost = 0.0
-    tot_opt_val = 0.0
+    tot_opt_notional = 0.0
+    tot_opt_net_val = 0.0
+    opt_unreal_pnl = 0.0
     live_opt_quotes = risk_data["opt_quotes"]
     for op in options_positions:
       q_info = live_opt_quotes.get(op["id"], {"Mid": op.get("Buy_Premium", 1.0)})
       qty = int(op.get("Contracts", 1))
       b_prem = float(op.get("Buy_Premium", 1.0))
       lv_prem = float(q_info.get("Mid", b_prem))
-      tot_opt_cost += qty * b_prem * 100.0
-      tot_opt_val += qty * lv_prem * 100.0
+      s_lbl, s_sign = get_option_position_side(op)
+      tot_opt_notional += qty * b_prem * 100.0
+      tot_opt_net_val += s_sign * qty * lv_prem * 100.0
+      p_u, _ = calc_option_pnl(b_prem, lv_prem, qty, side=s_lbl)
+      opt_unreal_pnl += p_u
 
-    opt_unreal_pnl = tot_opt_val - tot_opt_cost
-    opt_unreal_pct = (opt_unreal_pnl / tot_opt_cost * 100.0) if tot_opt_cost > 0 else 0.0
-    opt_realized_tot = sum(float(x.get("Gain_Loss_USD", 0.0)) for x in options_ledger if x.get("Action") in ("SELL PARTIAL", "CLOSE"))
+    opt_unreal_pct = (opt_unreal_pnl / tot_opt_notional * 100.0) if tot_opt_notional > 0 else 0.0
+    opt_realized_tot = sum(float(x.get("Gain_Loss_USD", 0.0)) for x in options_ledger if _is_closed_option_action(x.get("Action", "")))
 
     om1, om2, om3, om4 = st.columns(4)
-    om1.metric("Total Options Cost Basis", f"${tot_opt_cost:,.2f}")
-    om2.metric("Current Options Market Value", f"${tot_opt_val:,.2f}")
+    om1.metric("Open Options Entry Notional", f"${tot_opt_notional:,.2f}")
+    om2.metric("Net Options Market Value", f"${tot_opt_net_val:+,.2f}")
     om3.metric("Open Options Unrealized P&L", f"${opt_unreal_pnl:+,.2f}", f"{opt_unreal_pct:+.2f}%")
     om4.metric("Closed Options Realized P&L", f"${opt_realized_tot:+,.2f}")
 
-    with st.expander("Log a New Option Trade Manually", expanded=not bool(options_positions)):
-      oc1, oc2, oc3, oc4, oc5, oc6 = st.columns([1.1, 1.0, 1.4, 1.2, 1.0, 1.2])
-      m_sym = oc1.text_input("Ticker", placeholder="e.g. NVDA", key="m_opt_sym").upper().strip()
-      m_type = oc2.selectbox("Type", ["CALL", "PUT"], key="m_opt_type")
-      m_strat = oc3.selectbox("Strategy", ["LEAPS Stock Replacement", "Cheap Vol Directional", "Unusual Volume Sweep", "Short-Term Tactical Bet"], key="m_opt_strat")
-      m_exp = oc4.text_input("Expiration (YYYY-MM-DD)", value="2027-09-17", key="m_opt_exp").strip()
-      m_strk = oc5.number_input("Strike ($)", min_value=0.5, value=150.0, step=2.5, key="m_opt_strk")
-      m_qty = oc6.number_input("Contracts", min_value=1, value=1, step=1, key="m_opt_qty")
-
-      oc7, oc8, oc9, oc10, oc11 = st.columns([1.2, 1.2, 1.2, 1.2, 2.2])
-      m_bprem = oc7.number_input("Buy Premium ($/sh)", min_value=0.05, value=15.0, step=0.5, key="m_opt_bprem")
-      default_opt_stp = round(m_bprem * (0.78 if m_strat.startswith("LEAPS") else 0.65), 2)
-      default_opt_tgt = round(m_bprem * (1.40 if m_strat.startswith("LEAPS") else 1.80), 2)
-      m_ostp = oc8.number_input("Option Stop ($/sh)", min_value=0.01, value=default_opt_stp, step=0.5, key="m_opt_ostp")
-      m_otgt = oc9.number_input("Option Target ($/sh)", min_value=0.05, value=default_opt_tgt, step=0.5, key="m_opt_otgt")
-      m_sstp = oc10.number_input("Stock Stop ($)", min_value=0.01, value=100.0, step=1.0, key="m_opt_sstp")
-      m_rmk = oc11.text_input("Remarks / Thesis", placeholder="e.g. 0.88 Delta LEAPS on Stage 2 pullback", key="m_opt_rmk")
-
-      if st.button("Save Option Contract to Portfolio", type="primary", key="m_opt_save_btn"):
-        if m_sym:
-          s_curr = float(stock_data_map.get(m_sym, {}).get("Price", m_strk))
-          new_op = {
-            "id": f"{m_sym}_{m_type}_{int(time.time())}",
-            "Ticker": m_sym,
-            "Option_Type": m_type,
-            "Strategy": m_strat,
-            "Expiration": m_exp,
-            "Strike": float(m_strk),
-            "Contracts": int(m_qty),
-            "Buy_Premium": float(m_bprem),
-            "Buy_Date": datetime.now().strftime("%Y-%m-%d"),
-            "Stock_Entry": s_curr,
-            "Stock_Stop": float(m_sstp),
-            "Stock_Target": round(s_curr * (1.15 if m_type == "CALL" else 0.88), 2),
-            "Option_Stop": float(m_ostp),
-            "Option_Target": float(m_otgt),
-            "HalfSold": False,
-            "Remarks": m_rmk.strip()
-          }
-          options_positions.append(new_op)
-          sync_file_to_github(options_positions, OPTIONS_POSITIONS_FILE)
-          log_options_ledger_entry("BUY OPEN", m_sym, m_type, m_exp, m_strk, m_qty, m_bprem, m_bprem, 0.0, 0.0, m_ostp, m_sstp, m_rmk)
-          if m_sym not in watchlists["Options Radar"]:
-            watchlists["Options Radar"].append(m_sym)
-            sync_file_to_github(watchlists, DATA_FILE)
-          st.success(f"Logged {m_qty}x {m_sym} {m_exp} ${m_strk:g} {m_type} @ ${m_bprem:.2f}.")
-          st.rerun()
+    with st.expander("Log a New Option Trade (Buy / Sell Covered Call / Backfill Closed)", expanded=not bool(options_positions)):
+      render_option_trade_logger(stock_data_map, key_prefix="opt_t3_log")
 
     st.markdown("---")
     render_open_options_section(stock_data_map, live_opt_quotes, earnings_map, key_prefix="opt_t3", show_ledger=True)
@@ -4538,6 +4778,7 @@ def build_full_portfolio_ai_context(live_snap, macro_now, regime_now, risk_now, 
   for op in options_positions:
     sym = op["Ticker"]
     o_type = op.get("Option_Type", "CALL")
+    side_lbl, side_sign = get_option_position_side(op)
     exp_s = str(op.get("Expiration", "N/A"))[:10]
     strk = float(op.get("Strike", 0.0))
     qty = int(op.get("Contracts", 1))
@@ -4545,15 +4786,17 @@ def build_full_portfolio_ai_context(live_snap, macro_now, regime_now, risk_now, 
     q_live = live_opt_quotes.get(op["id"], {"Mid": b_prem, "Delta": 0.50, "Theta": -0.05, "DTE": 30, "IV_Pct": 40.0, "IV_RV": 1.0})
     lv_prem = float(q_live.get("Mid", b_prem))
     dte_rem = int(q_live.get("DTE", 30))
-    pnl_usd = (lv_prem - b_prem) * qty * 100.0
-    pnl_pct = ((lv_prem - b_prem) / b_prem) * 100.0 if b_prem > 0 else 0.0
+    pnl_usd, pnl_pct = calc_option_pnl(b_prem, lv_prem, qty, side=side_lbl)
+    s_delta = side_sign * float(q_live.get("Delta", 0.5))
+    s_theta = side_sign * float(q_live.get("Theta", 0.0)) * qty * 100.0
     s_rec = live_snap.get(sym, {})
     s_live = float(s_rec.get("Price", op.get("Stock_Entry", strk)))
     earn_tag = f"EARN {earnings_map[sym][1]} ({earnings_map[sym][2]}, {earnings_map[sym][0]}d)" if sym in earnings_map else "No earn 30d"
+    entry_k = "CreditRecv" if side_lbl == "SHORT" else "BuyPrem"
     opt_pos_summary.append(
-      f"- {qty}x {sym} {exp_s} ${strk:g} {o_type} ({dte_rem} DTE): BuyPrem=${b_prem:.2f}, LiveMid=${lv_prem:.2f}, "
-      f"Unrealized P&L=${pnl_usd:+,.2f} ({pnl_pct:+.1f}%) | Delta={q_live.get('Delta', 0.5):.2f}, "
-      f"Theta=${float(q_live.get('Theta', 0.0))*qty*100:+.1f}/d, IV={q_live.get('IV_Pct', 40):.1f}% (IV/RV={q_live.get('IV_RV', 1.0):.2f}) | "
+      f"- {side_lbl} {qty}x {sym} {exp_s} ${strk:g} {o_type} ({dte_rem} DTE): {entry_k}=${b_prem:.2f}, LiveMid=${lv_prem:.2f}, "
+      f"Unrealized P&L=${pnl_usd:+,.2f} ({pnl_pct:+.1f}%) | SignedDelta={s_delta:+.2f}, "
+      f"SignedTheta=${s_theta:+.1f}/d, IV={q_live.get('IV_Pct', 40):.1f}% (IV/RV={q_live.get('IV_RV', 1.0):.2f}) | "
       f"OptStop=${op.get('Option_Stop', 0):.2f}, OptTgt=${op.get('Option_Target', 0):.2f}, StockStop=${op.get('Stock_Stop', 0):.2f} | "
       f"StockLive=${s_live:,.2f} (20-EMA=${s_rec.get('EMA20_Val', s_live):,.2f}, 50-EMA=${s_rec.get('EMA50_Val', s_live):,.2f}) | "
       f"{earn_tag} | Strategy: {op.get('Strategy', '')} | Thesis: {op.get('Remarks', '')}"
@@ -4597,7 +4840,7 @@ def render_portfolio_ai_advisor_tab():
 
   # Compact live holdings summary pill strip
   stk_names = [f"{p['Ticker']} ({p['Shares']}sh)" for p in positions]
-  opt_names = [f"{op['Ticker']} ${op['Strike']:g}{op['Option_Type'][0]} ({str(op['Expiration'])[:10]})" for op in options_positions]
+  opt_names = [f"{get_option_position_side(op)[0]} {op['Ticker']} ${op['Strike']:g}{op['Option_Type'][0]} ({str(op['Expiration'])[:10]})" for op in options_positions]
   st.markdown(
     f'<div class="trade-ticket" style="margin-bottom:10px;">'
     f'<b>Loaded Open Stocks ({len(positions)}):</b> {", ".join(stk_names) if stk_names else "None"} &nbsp;|&nbsp; '
@@ -4692,7 +4935,8 @@ def render_inline_dossier_chat(sym, d, funds):
     for p in held_stocks:
       parts.append(f"STOCK {p['Shares']} shs @ ${p['BuyPrice']:.2f} (Stop ${p['StopLoss']:.2f})")
     for op in held_opts:
-      parts.append(f"OPT {op.get('Contracts', 1)}x {op['Expiration']} ${op['Strike']:g} {op['Option_Type']} @ ${op['Buy_Premium']:.2f} (OptStop ${op.get('Option_Stop', 0):.2f})")
+      s_lbl_d, _ = get_option_position_side(op)
+      parts.append(f"{s_lbl_d} OPT {op.get('Contracts', 1)}x {op['Expiration']} ${op['Strike']:g} {op['Option_Type']} @ ${op['Buy_Premium']:.2f} (OptStop ${op.get('Option_Stop', 0):.2f})")
     pos_str = " | ".join(parts)
 
   ticker_ctx = (
@@ -4785,7 +5029,7 @@ st.sidebar.markdown(
   'EDITORIAL TERMINAL ENGINE</span>'
   '<h2 style="color:#f4efe6 !important;margin:5px 0 0 0;font-size:1.35rem;">Ledger</h2>'
   '<span style="font-size:0.70rem;color:#c5a059;text-transform:uppercase;'
-  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.6</span></div>',
+  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.7</span></div>',
   unsafe_allow_html=True
 )
 
