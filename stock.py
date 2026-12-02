@@ -4427,23 +4427,58 @@ YAHOO_EXTENDED_QUOTE_FIELDS = ",".join([
 ])
 
 
-def _is_us_overnight_window_now():
-  """Returns True during US Blue Ocean / 23-5 Overnight session (8:00 PM - 4:00 AM ET / 9:00 AM - 5:00 PM HKT)."""
+def _get_current_us_session_code():
+  """Returns current US equity session code: RTH, POST, OVN, PRE, or CLOSED."""
   try:
     now_et = datetime.now(ZoneInfo("America/New_York"))
     wd = now_et.weekday()
     mins = now_et.hour * 60 + now_et.minute
-    if wd == 6 and mins >= 1200:
-      return True
-    if 0 <= wd <= 4 and (mins < 240 or mins >= 1200):
-      return True
+    if wd == 6:
+      return "OVN" if mins >= 1200 else "CLOSED"
+    if wd == 5:
+      return "CLOSED"
+    if 570 <= mins < 960:
+      return "RTH"
+    if 960 <= mins < 1200:
+      return "POST"
+    if 240 <= mins < 570:
+      return "PRE"
+    # 00:00-04:00 ET (Mon-Fri) or 20:00-24:00 ET (Mon-Thu)
+    if mins < 240:
+      return "OVN"
+    if wd < 4 and mins >= 1200:
+      return "OVN"
   except Exception:
     pass
-  return False
+  return "CLOSED"
 
 
-def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
-  """Selects the true real-time quote across OVN (Blue Ocean / 23/5 SIP), PRE, POST, and RTH from Yahoo quote JSON."""
+def _is_us_overnight_window_now():
+  """Returns True during US Blue Ocean / 23-5 Overnight session (8:00 PM - 4:00 AM ET / 9:00 AM - 5:00 PM HKT)."""
+  return _get_current_us_session_code() == "OVN"
+
+
+def _pick_best_ext_quote(q_old, q_new, active_session=None):
+  """Picks the freshest quote between two candidates, preferring the active US session and newest timestamp."""
+  if q_old is None:
+    return q_new
+  if q_new is None:
+    return q_old
+  act_sess = active_session or _get_current_us_session_code()
+  sess_rank = {"PRE": 4, "OVN": 3, "POST": 2, "RTH": 1}
+
+  def _score(q):
+    sc = str(q.get("Session", "RTH")).upper()
+    matches_act = 1 if (act_sess in sess_rank and sc == act_sess) else 0
+    ep = int(q.get("Quote_Epoch", 0) or 0)
+    return (matches_act, ep, sess_rank.get(sc, 0))
+
+  return q_new if _score(q_new) > _score(q_old) else q_old
+
+
+def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live", active_session=None):
+  """Selects the true real-time quote across OVN (Blue Ocean / 23/5 SIP), PRE, POST, and RTH.
+  Always computes Change & Change_Pct mathematically from Price vs Reference Close (prevents Yahoo decimal vs percent 100x bugs)."""
   if not isinstance(q_item, dict):
     return None
 
@@ -4471,30 +4506,31 @@ def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
   reg_ts = _i("regularMarketTime")
   reg_prev = _f("regularMarketPreviousClose") or _f("previousClose")
   reg_chg = _f("regularMarketChange")
-  reg_pct = _f("regularMarketChangePercent")
   reg_hi = _f("regularMarketDayHigh") or _f("dayHigh")
   reg_lo = _f("regularMarketDayLow") or _f("dayLow")
 
   ovn_px = _f("overnightMarketPrice")
   ovn_ts = _i("overnightMarketTime")
   ovn_chg = _f("overnightMarketChange")
-  ovn_pct = _f("overnightMarketChangePercent")
 
   pre_px = _f("preMarketPrice")
   pre_ts = _i("preMarketTime")
   pre_chg = _f("preMarketChange")
-  pre_pct = _f("preMarketChangePercent")
 
   post_px = _f("postMarketPrice")
   post_ts = _i("postMarketTime")
   post_chg = _f("postMarketChange")
-  post_pct = _f("postMarketChangePercent")
 
   # Active Regular Trading Hours
   if m_state == "REGULAR" and reg_px is not None and reg_px > 0:
-    ref_c = reg_prev if (reg_prev is not None and reg_prev > 0) else reg_px
-    chg = reg_chg if reg_chg is not None else (reg_px - ref_c)
-    pct = reg_pct if reg_pct is not None else ((chg / ref_c * 100.0) if ref_c > 0 else 0.0)
+    if reg_prev is not None and reg_prev > 0:
+      ref_c = reg_prev
+    elif reg_chg is not None and (reg_px - reg_chg) > 0:
+      ref_c = reg_px - reg_chg
+    else:
+      ref_c = reg_px
+    chg = reg_px - ref_c
+    pct = (chg / ref_c * 100.0) if ref_c > 0 else 0.0
     dh = max(reg_hi or reg_px, reg_px)
     dl = min(reg_lo or reg_px, reg_px)
     return {
@@ -4512,37 +4548,56 @@ def _parse_v7_extended_quote(q_item, source_name="Yahoo v7 Live"):
     }
 
   # Outside REGULAR hours: evaluate all live extended fields and pick newest print
-  in_ovn_now = _is_us_overnight_window_now()
+  act_sess = active_session or _get_current_us_session_code()
+  in_ovn_now = (act_sess == "OVN")
   candidates = []
   if reg_px is not None and reg_px > 0:
-    candidates.append((reg_ts, 0, "RTH", reg_px, reg_chg, reg_pct, reg_prev or reg_px))
+    candidates.append((reg_ts, 0, "RTH", reg_px, reg_chg))
 
   if post_px is not None and post_px > 0:
-    eff_ts = post_ts if post_ts > 0 else (reg_ts + 1 if m_state in ("POST", "POSTPOST") else 0)
+    eff_ts = post_ts if post_ts > 0 else (reg_ts + 1 if (m_state in ("POST", "POSTPOST") or act_sess == "POST") else 0)
     if eff_ts >= reg_ts or m_state in ("POST", "POSTPOST"):
-      candidates.append((eff_ts, 1, "POST", post_px, post_chg, post_pct, reg_px or reg_prev or post_px))
+      candidates.append((eff_ts, 1, "POST", post_px, post_chg))
 
   if ovn_px is not None and ovn_px > 0:
-    # Prefer live overnight quote whenever newer than regular/post OR during active overnight window
-    eff_ts = ovn_ts if ovn_ts > 0 else (max(reg_ts, post_ts) + 10 if (in_ovn_now or m_state == "OVERNIGHT") else max(reg_ts, post_ts) + 2)
-    candidates.append((eff_ts, 3, "OVN", ovn_px, ovn_chg, ovn_pct, reg_px or reg_prev or ovn_px))
+    if ovn_ts > 0:
+      eff_ts = ovn_ts
+    elif in_ovn_now or m_state == "OVERNIGHT":
+      eff_ts = max(reg_ts, post_ts) + 10
+    else:
+      eff_ts = 0
+    if eff_ts > 0 or in_ovn_now or m_state == "OVERNIGHT":
+      candidates.append((eff_ts, 3, "OVN", ovn_px, ovn_chg))
 
   if pre_px is not None and pre_px > 0:
-    eff_ts = pre_ts if pre_ts > 0 else (max(reg_ts, post_ts, ovn_ts) + 4 if m_state in ("PRE", "PREPRE") else 0)
+    eff_ts = pre_ts if pre_ts > 0 else (max(reg_ts, post_ts, ovn_ts) + 12 if (m_state in ("PRE", "PREPRE") or act_sess == "PRE") else 0)
     if eff_ts > max(reg_ts, 0) or m_state in ("PRE", "PREPRE"):
-      candidates.append((eff_ts, 4, "PRE", pre_px, pre_chg, pre_pct, reg_px or reg_prev or pre_px))
+      candidates.append((eff_ts, 4, "PRE", pre_px, pre_chg))
 
   if not candidates:
     return None
 
-  chosen_ts, _, sess_tag, px, exp_chg, exp_pct, ref_c = max(candidates, key=lambda x: (x[0], x[1]))
+  chosen_ts, _, sess_tag, px, exp_chg = max(candidates, key=lambda x: (x[0], x[1]))
   if sess_tag == "RTH":
-    ref_base = reg_prev if (reg_prev is not None and reg_prev > 0) else px
+    if reg_prev is not None and reg_prev > 0:
+      ref_base = reg_prev
+    elif exp_chg is not None and (px - exp_chg) > 0:
+      ref_base = px - exp_chg
+    else:
+      ref_base = px
   else:
-    ref_base = reg_px if (reg_px is not None and reg_px > 0) else ref_c
+    if reg_px is not None and reg_px > 0:
+      ref_base = reg_px
+    elif exp_chg is not None and (px - exp_chg) > 0:
+      ref_base = px - exp_chg
+    elif reg_prev is not None and reg_prev > 0:
+      ref_base = reg_prev
+    else:
+      ref_base = px
 
-  chg = exp_chg if exp_chg is not None else (px - ref_base)
-  pct = exp_pct if exp_pct is not None else ((chg / ref_base * 100.0) if ref_base > 0 else 0.0)
+  # Always calculate dollar change and percentage mathematically so quoteSummary decimals never cause 100x errors
+  chg = px - ref_base
+  pct = (chg / ref_base * 100.0) if ref_base > 0 else 0.0
   dh = max(reg_hi or px, px)
   dl = min(reg_lo or px, px)
   return {
@@ -4634,7 +4689,6 @@ def _fetch_yf_v7_quotes_chrome(syms):
     payload = None
     for attempt in range(2):
       got_auth_err = False
-      # First try with explicit verified fields + corsDomain (matches Yahoo Finance web client); fallback to full object
       param_variants = [
         {
           "symbols": ",".join(chunk),
@@ -4689,12 +4743,12 @@ def _fetch_yf_v7_quotes_chrome(syms):
         continue
       parsed = _parse_v7_extended_quote(q_item, source_name=f"Yahoo v7 ({kind})")
       if parsed is not None:
-        out[s_key] = parsed
+        out[s_key] = _pick_best_ext_quote(out.get(s_key), parsed)
   return out
 
 
 def _fetch_yf_v7_quotes_via_yfdata(syms):
-  """Tier 1B: Fallback via yfinance's internal YfData (without duplicating crumb or passing invalid fields)."""
+  """Tier 1B: Fallback via yfinance's internal YfData."""
   out = {}
   if not syms:
     return out
@@ -4744,20 +4798,56 @@ def _fetch_yf_v7_quotes_via_yfdata(syms):
         continue
       parsed = _parse_v7_extended_quote(q_item, source_name="Yahoo v7 YfData")
       if parsed is not None:
-        out[s_key] = parsed
+        out[s_key] = _pick_best_ext_quote(out.get(s_key), parsed)
   return out
 
 
-def _parse_yahoo_quote_page_html(html_text, sym):
-  """Extracts live overnight/pre/post/regular quote JSON embedded inside https://finance.yahoo.com/quote/{sym}/ HTML."""
+def _fetch_yf_v10_quote_summary_batch(syms):
+  """Tier 2A: Lightweight /v10/finance/quoteSummary/{sym}?modules=price JSON call (carries ETF & equity overnightMarketPrice)."""
+  out = {}
+  if not syms:
+    return out
+  sess, crumb, _ = _get_chrome_yahoo_session_and_crumb(force_refresh=False)
+  if sess is None or not crumb:
+    return out
+
+  def _one_qs(sym):
+    enc_s = urllib.parse.quote(sym)
+    params = {"modules": "price", "crumb": crumb, "formatted": "false", "region": "US", "lang": "en-US"}
+    for host in ("https://query2.finance.yahoo.com", "https://query1.finance.yahoo.com"):
+      try:
+        r = sess.get(f"{host}/v10/finance/quoteSummary/{enc_s}", params=params, timeout=5)
+        if r is not None and getattr(r, "status_code", 0) == 200:
+          js = r.json()
+          res = (js.get("quoteSummary") or {}).get("result") or []
+          if res and isinstance(res[0], dict) and isinstance(res[0].get("price"), dict):
+            parsed = _parse_v7_extended_quote(res[0]["price"], source_name="Yahoo QuoteSummary")
+            if parsed is not None:
+              return sym, parsed
+      except Exception:
+        continue
+    return sym, None
+
+  for s, q in _safe_parallel_map(_one_qs, syms[:60], max_workers=10):
+    if q is not None:
+      out[s] = q
+  return out
+
+
+def _parse_yahoo_quote_page_html(html_text, sym, active_session=None):
+  """Scans ALL embedded SvelteKit JSON blocks + symbol-scoped <fin-streamer> tags on https://finance.yahoo.com/quote/{sym}/
+  and picks strictly the freshest/OVN quote for `sym` (never stops early on a stale POST block)."""
   if not html_text or len(html_text) < 500:
     return None
 
-  # 1. Check embedded SvelteKit fetched JSON scripts (exact same payload Yahoo Finance renders in browser)
+  best_quote = None
+  sym_up = str(sym).strip().upper()
+
+  # 1. Scan EVERY data-sveltekit-fetched JSON script block on the page
   try:
     script_blocks = re.findall(r'<script[^>]+data-sveltekit-fetched[^>]*>(.*?)</script>', html_text, flags=re.S)
     for blk in script_blocks:
-      if "regularMarketPrice" not in blk and "overnightMarketPrice" not in blk:
+      if "regularMarketPrice" not in blk and "overnightMarketPrice" not in blk and "postMarketPrice" not in blk:
         continue
       try:
         outer = json.loads(blk)
@@ -4766,51 +4856,77 @@ def _parse_yahoo_quote_page_html(html_text, sym):
         if isinstance(inner, dict):
           q_res = (inner.get("quoteResponse") or {}).get("result") or []
           for item in q_res:
-            if isinstance(item, dict) and str(item.get("symbol", "")).upper() == sym.upper():
-              parsed = _parse_v7_extended_quote(item, source_name="Yahoo Page SSR")
-              if parsed is not None:
-                return parsed
+            if isinstance(item, dict) and str(item.get("symbol", "")).strip().upper() == sym_up:
+              parsed = _parse_v7_extended_quote(item, source_name="Yahoo Page SSR", active_session=active_session)
+              best_quote = _pick_best_ext_quote(best_quote, parsed, active_session=active_session)
           qs_res = (inner.get("quoteSummary") or {}).get("result") or []
           for item in qs_res:
             if isinstance(item, dict) and isinstance(item.get("price"), dict):
-              parsed = _parse_v7_extended_quote(item["price"], source_name="Yahoo Page SSR")
-              if parsed is not None:
-                return parsed
+              p_obj = item["price"]
+              p_sym = str(p_obj.get("symbol", "") or "").strip().upper()
+              if (not p_sym) or p_sym == sym_up:
+                parsed = _parse_v7_extended_quote(p_obj, source_name="Yahoo Page SSR", active_session=active_session)
+                best_quote = _pick_best_ext_quote(best_quote, parsed, active_session=active_session)
       except Exception:
         continue
   except Exception:
     pass
 
-  # 2. Regex fallback directly over JSON fields embedded in HTML (handles escaped or unescaped JSON)
-  clean_html = html_text.replace('\\"', '"')
-  extracted = {}
-  for fld in (
-    "regularMarketPrice", "regularMarketPreviousClose", "regularMarketChange", "regularMarketChangePercent",
-    "regularMarketDayHigh", "regularMarketDayLow", "regularMarketTime",
-    "preMarketPrice", "preMarketChange", "preMarketChangePercent", "preMarketTime",
-    "postMarketPrice", "postMarketChange", "postMarketChangePercent", "postMarketTime",
-    "overnightMarketPrice", "overnightMarketChange", "overnightMarketChangePercent", "overnightMarketTime"
-  ):
-    m_obj = re.search(rf'"{fld}"\s*:\s*\{{\s*"raw"\s*:\s*(-?\d+(?:\.\d+)?)', clean_html)
-    if m_obj:
-      extracted[fld] = float(m_obj.group(1))
-    else:
-      m_num = re.search(rf'"{fld}"\s*:\s*(-?\d+(?:\.\d+)?)', clean_html)
-      if m_num:
-        extracted[fld] = float(m_num.group(1))
-  m_ms = re.search(r'"marketState"\s*:\s*"([A-Z]+)"', clean_html)
-  if m_ms:
-    extracted["marketState"] = m_ms.group(1)
+  # 2. Scan symbol-scoped <fin-streamer data-symbol="{sym}" data-field="..." data-value="..."> tags
+  try:
+    fs_fields = {}
+    for attrs in re.findall(r'<fin-streamer\b([^>]+)>', html_text, flags=re.I):
+      m_sym = re.search(r'data-symbol=["\']([^"\']+)["\']', attrs, flags=re.I)
+      if not m_sym or m_sym.group(1).strip().upper() != sym_up:
+        continue
+      m_fld = re.search(r'data-field=["\']([^"\']+)["\']', attrs, flags=re.I)
+      m_val = re.search(r'data-value=["\'](-?\d+(?:\.\d+)?)["\']', attrs, flags=re.I)
+      if m_fld and m_val:
+        f_name = m_fld.group(1).strip()
+        if f_name not in fs_fields:
+          fs_fields[f_name] = float(m_val.group(1))
+    if fs_fields:
+      if best_quote and "regularMarketPrice" not in fs_fields and best_quote.get("RTH_Close"):
+        fs_fields["regularMarketPrice"] = float(best_quote["RTH_Close"])
+      if best_quote and "regularMarketDayHigh" not in fs_fields and best_quote.get("Day_High"):
+        fs_fields["regularMarketDayHigh"] = float(best_quote["Day_High"])
+      if best_quote and "regularMarketDayLow" not in fs_fields and best_quote.get("Day_Low"):
+        fs_fields["regularMarketDayLow"] = float(best_quote["Day_Low"])
+      parsed_fs = _parse_v7_extended_quote(fs_fields, source_name="Yahoo Page Streamer", active_session=active_session)
+      best_quote = _pick_best_ext_quote(best_quote, parsed_fs, active_session=active_session)
+  except Exception:
+    pass
 
-  if extracted.get("regularMarketPrice") or extracted.get("overnightMarketPrice") or extracted.get("postMarketPrice"):
-    parsed = _parse_v7_extended_quote(extracted, source_name="Yahoo Page HTML")
-    if parsed is not None:
-      return parsed
-  return None
+  # 3. Last-resort symbol-anchored regex scan if no structured SSR/fin-streamer block matched
+  if best_quote is None:
+    clean_html = html_text.replace('\\"', '"')
+    extracted = {}
+    for fld in (
+      "regularMarketPrice", "regularMarketPreviousClose", "regularMarketChange",
+      "regularMarketDayHigh", "regularMarketDayLow", "regularMarketTime",
+      "preMarketPrice", "preMarketChange", "preMarketTime",
+      "postMarketPrice", "postMarketChange", "postMarketTime",
+      "overnightMarketPrice", "overnightMarketChange", "overnightMarketTime"
+    ):
+      m_obj = re.search(rf'"{fld}"\s*:\s*\{{\s*"raw"\s*:\s*(-?\d+(?:\.\d+)?)', clean_html)
+      if m_obj:
+        extracted[fld] = float(m_obj.group(1))
+      else:
+        m_num = re.search(rf'"{fld}"\s*:\s*(-?\d+(?:\.\d+)?)', clean_html)
+        if m_num:
+          extracted[fld] = float(m_num.group(1))
+    m_ms = re.search(r'"marketState"\s*:\s*"([A-Z]+)"', clean_html)
+    if m_ms:
+      extracted["marketState"] = m_ms.group(1)
+    if extracted.get("regularMarketPrice") or extracted.get("overnightMarketPrice") or extracted.get("postMarketPrice"):
+      parsed_rx = _parse_v7_extended_quote(extracted, source_name="Yahoo Page HTML", active_session=active_session)
+      best_quote = _pick_best_ext_quote(best_quote, parsed_rx, active_session=active_session)
+
+  return best_quote
 
 
 def _fetch_yahoo_quote_pages_batch(syms):
-  """Tier 2 fallback: Fetches https://finance.yahoo.com/quote/{sym}/ using Chrome TLS impersonation to extract embedded overnight JSON."""
+  """Tier 2B fallback: Fetches https://finance.yahoo.com/quote/{sym}/ across up to 60 symbols to extract live overnight JSON."""
   out = {}
   if not syms:
     return out
@@ -4828,7 +4944,7 @@ def _fetch_yahoo_quote_pages_batch(syms):
       pass
     return sym, None
 
-  for s, q in _safe_parallel_map(_one_page, syms[:40], max_workers=6):
+  for s, q in _safe_parallel_map(_one_page, syms[:60], max_workers=10):
     if q is not None:
       out[s] = q
   return out
@@ -4963,33 +5079,34 @@ def _compute_ext_quote_from_5m(df_5m, fallback_ref=None):
 
 @st.cache_data(ttl=25, show_spinner=False)
 def fetch_extended_hours_quotes_batch(tickers_tuple, refresh_bucket=0):
-  """Real-Time Extended & Overnight Quote Engine: Chrome-TLS Yahoo v7 -> Yahoo Page SSR Overnight JSON -> v8/5m fallback."""
+  """Real-Time Extended & Overnight Quote Engine: Chrome-TLS Yahoo v7 -> QuoteSummary v10 -> Yahoo Page SSR/Streamer -> v8/5m."""
   syms = list(dict.fromkeys([str(s).strip().upper() for s in tickers_tuple if str(s).strip()]))[:60]
   if not syms:
     return {}
 
-  # Tier 1A: Chrome TLS impersonation (curl_cffi) -> /v7/finance/quote with verified overnight fields
+  act_sess = _get_current_us_session_code()
+  in_ovn_now = (act_sess == "OVN")
+
+  # Tier 1A: Chrome TLS impersonation (curl_cffi) -> batched /v7/finance/quote
   out = _fetch_yf_v7_quotes_chrome(syms)
 
   # Tier 1B: yfinance internal YfData fallback for any missing symbols
   missing_1b = [s for s in syms if s not in out]
   if missing_1b:
-    out.update(_fetch_yf_v7_quotes_via_yfdata(missing_1b))
+    for s_k, q_v in _fetch_yf_v7_quotes_via_yfdata(missing_1b).items():
+      out[s_k] = _pick_best_ext_quote(out.get(s_k), q_v, active_session=act_sess)
 
-  # Tier 2: During US Overnight hours, if v7 returned 0 OVN quotes (e.g. stripped overnight fields) OR symbols are missing,
-  # pull the exact embedded JSON directly from https://finance.yahoo.com/quote/{sym}/ using Chrome TLS impersonation
-  in_ovn_now = _is_us_overnight_window_now()
-  ovn_hits = sum(1 for q in out.values() if q.get("Session") == "OVN")
-  page_targets = [s for s in syms if (s not in out) or (in_ovn_now and ovn_hits == 0)]
+  # Tier 2A: Lightweight /v10/finance/quoteSummary/{sym}?modules=price JSON for any symbol missing OR lacking OVN during overnight
+  qs_targets = [s for s in syms if (s not in out) or (in_ovn_now and out[s].get("Session") != "OVN")]
+  if qs_targets:
+    for s_k, q_qs in _fetch_yf_v10_quote_summary_batch(qs_targets).items():
+      out[s_k] = _pick_best_ext_quote(out.get(s_k), q_qs, active_session=act_sess)
+
+  # Tier 2B: Full Yahoo quote page SSR + <fin-streamer> scan for any symbol STILL missing OR STILL lacking OVN during overnight
+  page_targets = [s for s in syms if (s not in out) or (in_ovn_now and out[s].get("Session") != "OVN")]
   if page_targets:
-    page_quotes = _fetch_yahoo_quote_pages_batch(page_targets)
-    for s_k, q_p in page_quotes.items():
-      if s_k not in out:
-        out[s_k] = q_p
-      elif q_p.get("Session") == "OVN" and out[s_k].get("Session") != "OVN":
-        out[s_k] = q_p
-      elif int(q_p.get("Quote_Epoch", 0) or 0) > int(out[s_k].get("Quote_Epoch", 0) or 0):
-        out[s_k] = q_p
+    for s_k, q_p in _fetch_yahoo_quote_pages_batch(page_targets).items():
+      out[s_k] = _pick_best_ext_quote(out.get(s_k), q_p, active_session=act_sess)
 
   # Tier 3: Yahoo v8 1m bars fallback strictly for any symbols still missing
   missing_3 = [s for s in syms if s not in out]
@@ -5549,16 +5666,23 @@ st.session_state["latest_alerts_cache"] = _sb_alerts
 
 # --- SIDEBAR NAVIGATION ---
 st.sidebar.markdown(
-  '<div style="padding:8px 0 10px 0;">'
-  '<span style="display:inline-block;width:8px;height:8px;background:#22c55e;'
-  'border-radius:50%;margin-right:6px;"></span>'
-  '<span style="font-size:0.78rem;font-weight:700;letter-spacing:0.06em;color:#a1a1aa;">'
-  'EDITORIAL TERMINAL ENGINE</span>'
-  '<h2 style="color:#f4efe6 !important;margin:5px 0 0 0;font-size:1.35rem;">Ledger</h2>'
-  '<span style="font-size:0.70rem;color:#c5a059;text-transform:uppercase;'
-  'letter-spacing:0.1em;font-weight:700;">Momentum | Stage 2 | Options v12.10</span></div>',
+  '<div style="padding:2px 0 8px 0;">'
+  '<h2 style="color:#f4efe6 !important;margin:0;font-size:1.35rem;">Ledger</h2>'
+  '</div>',
   unsafe_allow_html=True
 )
+
+if st.session_state.get("nav_radio") == "Precious Metals, Crypto & Currency":
+  st.session_state["nav_radio"] = "Commodities, Metals, Crypto & FX"
+if st.session_state.get("nav_radio") not in VALID_NAV_TABS:
+  st.session_state["nav_radio"] = "Dashboard"
+
+navigation = st.sidebar.radio(
+  "Navigation",
+  VALID_NAV_TABS,
+  key="nav_radio", label_visibility="collapsed", on_change=clear_inspection
+)
+st.sidebar.markdown('<hr style="margin:10px 0 8px 0;border-color:#1c3d2f;">', unsafe_allow_html=True)
 
 if _sb_alerts:
   _has_crit = any(a["level"] == "CRIT" for a in _sb_alerts)
@@ -5571,23 +5695,15 @@ if _sb_alerts:
     unsafe_allow_html=True
   )
 
-if st.session_state.get("nav_radio") == "Precious Metals, Crypto & Currency":
-  st.session_state["nav_radio"] = "Commodities, Metals, Crypto & FX"
-if st.session_state.get("nav_radio") not in VALID_NAV_TABS:
-  st.session_state["nav_radio"] = "Dashboard"
-
-navigation = st.sidebar.radio(
-  "Navigation",
-  VALID_NAV_TABS,
-  key="nav_radio", label_visibility="collapsed", on_change=clear_inspection
-)
-st.sidebar.markdown("---")
-sync_badge = "GitHub Auto-Sync Active" if get_github_token() else "Local Mode (Add GITHUB_TOKEN)"
+sync_badge = "GitHub Auto-Sync" if get_github_token() else "Local Mode"
 sb_m_lbl, _, sb_t_lbl, _, _ = get_active_ai_config()
 ai_badge = f"AI: {sb_m_lbl} | {sb_t_lbl}"
 st.sidebar.markdown(
-  f'<div style="position:fixed;bottom:14px;font-size:0.70rem;color:#a1a1aa;line-height:1.45;">'
-  f'{sync_badge}<br>{ai_badge}<br>Tap any <b>Ticker</b> for Dossier + AI Chat</div>',
+  f'<div style="padding-top:6px;font-size:0.71rem;color:#a1a1aa;line-height:1.50;">'
+  f'<span style="display:inline-block;width:7px;height:7px;background:#22c55e;border-radius:50%;margin-right:6px;vertical-align:middle;"></span>'
+  f'<span style="color:#e2e8f0;font-weight:600;">{sync_badge}</span>'
+  f' <span style="color:#c5a059;font-weight:700;">· v12.11</span><br>'
+  f'{ai_badge}</div>',
   unsafe_allow_html=True
 )
 
@@ -6081,11 +6197,19 @@ else:
           ext_r = ext_map.get(s_ep)
           if base_r is not None and ext_r is not None:
             sc_e = ext_r.get("Session", "RTH")
-            base_r["Price"] = float(ext_r["Price"])
-            base_r["Change"] = float(ext_r["Change"])
-            base_r["Change_Pct"] = float(ext_r["Change_Pct"])
-            base_r["Day_High"] = float(ext_r["Day_High"])
-            base_r["Day_Low"] = float(ext_r["Day_Low"])
+            ext_px = float(ext_r["Price"])
+            if sc_e == "RTH":
+              ext_chg = float(ext_r["Change"])
+              ext_pct = float(ext_r["Change_Pct"])
+            else:
+              ref_rth = float(ext_r.get("RTH_Close") or base_r.get("Price") or ext_r.get("Ref_Close") or 0.0)
+              ext_chg = (ext_px - ref_rth) if ref_rth > 0 else float(ext_r["Change"])
+              ext_pct = (ext_chg / ref_rth * 100.0) if ref_rth > 0 else float(ext_r["Change_Pct"])
+            base_r["Price"] = ext_px
+            base_r["Change"] = ext_chg
+            base_r["Change_Pct"] = ext_pct
+            base_r["Day_High"] = max(float(ext_r["Day_High"]), ext_px)
+            base_r["Day_Low"] = min(float(ext_r["Day_Low"]), ext_px)
             sess_counts[sc_e] = sess_counts.get(sc_e, 0) + 1
             if ext_r.get("Source"):
               feed_sources.add(ext_r["Source"])
