@@ -5,6 +5,7 @@
     "APLD_BUY",
     "APP_STOP",
     "AVGO_BUY",
+    "CBRS_BUY",
     "COHR_BUY",
     "COIN_STOP",
     "CRCL_STOP",
@@ -23,6 +24,8 @@
     "SKHY_BUY",
     "SOFI_BUY",
     "SPCX_BUY",
+    "SQQQ_STOP",
+    "STX_BUY",
     "VRT_BUY"
   ]
 }
