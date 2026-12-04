@@ -1,19 +1,16 @@
 {
-  "date": "2026-12-03",
+  "date": "2026-12-04",
   "alerted": [
     "ABBV_STOP",
-    "APLD_BUY",
     "APP_STOP",
     "AVGO_BUY",
-    "CBRS_BUY",
-    "COHR_BUY",
+    "CLS_BUY",
     "COIN_STOP",
     "CRCL_STOP",
     "CRDO_BUY",
     "CRWD_BUY",
     "DRAM_BUY",
     "GEV_BUY",
-    "GME_STOP",
     "IONQ_BUY",
     "LRCX_BUY",
     "MSFT_STOP",
@@ -22,10 +19,10 @@
     "OKTA_BUY",
     "PANW_BUY",
     "SKHY_BUY",
-    "SOFI_BUY",
+    "SNDK_STOP",
     "SPCX_BUY",
+    "SPCX_STOP",
     "SQQQ_STOP",
-    "STX_BUY",
     "VRT_BUY"
   ]
 }
