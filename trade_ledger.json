@@ -154,5 +154,18 @@
     "Gain_Loss_Pct": 0.0,
     "StopLoss": 230.0,
     "Remarks": "bought too early, should wait another day."
+  },
+  {
+    "Date": "2026-12-10",
+    "Timestamp": "2026-12-10 15:56",
+    "Action": "CLOSE",
+    "Ticker": "ANT",
+    "Shares": 300,
+    "BuyPrice": 92.4,
+    "SellPrice": 123.8,
+    "Gain_Loss_USD": 9420.0,
+    "Gain_Loss_Pct": 33.98,
+    "StopLoss": 86.0,
+    "Remarks": "bought 200 shares on 2nd day and 100 more when it fell below $80 | Closed full position"
   }
 ]
