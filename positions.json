@@ -54,17 +54,6 @@
     "Remarks": "one day before ANT Ipo, expect money re-enter market, QQQ double bottom at 645, VIX over 25"
   },
   {
-    "id": "ANT_1796104559",
-    "Ticker": "ANT",
-    "BuyPrice": 92.4,
-    "Shares": 300,
-    "BuyDate": "2026-12-01",
-    "StopLoss": 86.0,
-    "Target15": 106.26,
-    "HalfSold": false,
-    "Remarks": "bought 200 shares on 2nd day and 100 more when it fell below $80"
-  },
-  {
     "id": "COHR_1796104698",
     "Ticker": "COHR",
     "BuyPrice": 224.8,
