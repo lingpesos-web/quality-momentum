@@ -181,6 +181,7 @@ for k, v in [
   ("ext_feed_status", ""),
   ("yf_direct_crumb_cache", {}),
   ("screener_matches", None),
+  ("dogs_dow_results", None),
   ("screener_tickers", saved_ui.get("screener_tickers", None)),
   ("screener_title", saved_ui.get("screener_title", None)),
   ("wl_preset_filter", saved_ui.get("wl_preset_filter", "ALL")),
@@ -467,14 +468,20 @@ settings = load_json(SETTINGS_FILE, {
   "news_limit": 60, "max_news_age_hours": 72, "alert_breakout": True, "alert_support": True,
   "notif_channel": "ntfy Push", "ntfy_topic": DEFAULT_NTFY_TOPIC,
   "tg_bot_token": "", "tg_chat_id": "",
-  "ai_model": "Flash", "ai_thinking_mode": "High Thinking", "ai_web_search": True
+  "ai_model": "Flash", "ai_thinking_mode": "High Thinking", "ai_web_search": True,
+  "alert_pos_stop": True, "alert_pos_tgt15": True, "alert_pos_ema20": True,
+  "alert_buy_mode": "High-Conviction Only (Stage 2 HL / 20D Breakout / TCT BOS)",
+  "alert_rev150": False
 })
 for k_s, v_s in [
   ("account_size", 100000), ("news_limit", 60), ("max_news_age_hours", 72),
   ("w_fund", 40), ("w_tech", 40), ("w_mom", 20),
   ("notif_channel", "ntfy Push"), ("ntfy_topic", DEFAULT_NTFY_TOPIC),
   ("tg_bot_token", ""), ("tg_chat_id", ""),
-  ("ai_model", "Flash"), ("ai_thinking_mode", "High Thinking"), ("ai_web_search", True)
+  ("ai_model", "Flash"), ("ai_thinking_mode", "High Thinking"), ("ai_web_search", True),
+  ("alert_pos_stop", True), ("alert_pos_tgt15", True), ("alert_pos_ema20", True),
+  ("alert_buy_mode", "High-Conviction Only (Stage 2 HL / 20D Breakout / TCT BOS)"),
+  ("alert_rev150", False)
 ]:
   if k_s not in settings:
     settings[k_s] = v_s
@@ -1002,6 +1009,211 @@ def fetch_batch_fundamental_scores(tickers_tuple):
   return out
 
 
+
+DOW_30_TICKERS = [
+  "GS", "CAT", "AMGN", "MSFT", "V", "TRV", "UNH", "SHW", "AAPL", "HD",
+  "JPM", "AXP", "IBM", "GOOGL", "MCD", "JNJ", "AMZN", "HON", "CVX", "MMM",
+  "CRM", "PG", "BA", "MRK", "DIS", "NVDA", "WMT", "CSCO", "KO", "NKE"
+]
+
+
+def _evaluate_dogs_of_dow_rules(sym, info, divs_series, inc_df, live_price=None):
+  """Evaluates Modified Dogs of the Dow 3-Rule Screen (3-5Y Upward Rev/EPS, Payout <= 70%, 5Y Consistent DPS Growth)."""
+  info = info if isinstance(info, dict) else {}
+  px = float(live_price or info.get("currentPrice") or info.get("regularMarketPrice") or info.get("previousClose") or 0.0)
+  comp_name = str(info.get("shortName") or info.get("longName") or sym).strip()
+
+  # 1. Gross & Net Dividend Yield (robust against yfinance decimal vs percent quirks)
+  div_rate = info.get("dividendRate")
+  gross_yield_pct = 0.0
+  if isinstance(div_rate, (int, float)) and div_rate > 0 and px > 0:
+    gross_yield_pct = (float(div_rate) / px) * 100.0
+  elif divs_series is not None and len(divs_series) > 0 and px > 0:
+    try:
+      idx_d = pd.to_datetime(divs_series.index)
+      if idx_d.tz is not None:
+        idx_d = idx_d.tz_convert("UTC").tz_localize(None)
+      s_d = pd.Series(divs_series.values.astype(float), index=idx_d)
+      cutoff_1y = pd.Timestamp.utcnow().tz_localize(None) - pd.Timedelta(days=366)
+      ttm_div = float(s_d[s_d.index >= cutoff_1y].sum())
+      if ttm_div > 0:
+        gross_yield_pct = (ttm_div / px) * 100.0
+    except Exception:
+      pass
+  if gross_yield_pct <= 0:
+    raw_dy = info.get("dividendYield")
+    if isinstance(raw_dy, (int, float)) and raw_dy > 0:
+      gross_yield_pct = float(raw_dy) * 100.0 if raw_dy < 0.25 else float(raw_dy)
+  gross_yield_pct = round(max(gross_yield_pct, 0.0), 2)
+  net_yield_hk_pct = round(gross_yield_pct * 0.70, 2)
+
+  # 2. Rule 2: Payout Ratio <= 70%
+  raw_pr = info.get("payoutRatio")
+  t_eps = info.get("trailingEps")
+  payout_pct = None
+  if isinstance(raw_pr, (int, float)) and not np.isnan(raw_pr) and raw_pr > 0:
+    payout_pct = float(raw_pr) * 100.0 if raw_pr <= 5.0 else float(raw_pr)
+  elif isinstance(div_rate, (int, float)) and div_rate > 0 and isinstance(t_eps, (int, float)) and t_eps > 0:
+    payout_pct = (float(div_rate) / float(t_eps)) * 100.0
+
+  if gross_yield_pct <= 0:
+    rule2_pass = False
+    payout_str = "0.0% (No Div)"
+  elif isinstance(t_eps, (int, float)) and t_eps <= 0:
+    rule2_pass = False
+    payout_str = "Neg EPS (Fail)"
+  elif payout_pct is not None:
+    payout_pct = round(payout_pct, 1)
+    rule2_pass = bool(0.0 < payout_pct <= 70.0)
+    payout_str = f"{payout_pct:.1f}% ({'Pass' if rule2_pass else '>70% Fail'})"
+  else:
+    rule2_pass = False
+    payout_str = "N/A (Fail)"
+
+  # 3. Rule 1: 3-5 Year Upward Revenue / Earnings Trend
+  rev_trend_ok, eps_trend_ok = False, False
+  rev_chg_pct, eps_chg_pct = None, None
+  if inc_df is not None and isinstance(inc_df, pd.DataFrame) and not inc_df.empty:
+    try:
+      cols_sorted = sorted(list(inc_df.columns), key=lambda c: pd.to_datetime(c))
+      df_ord = inc_df[cols_sorted]
+
+      def _extract_row_series(names_list):
+        for nm in names_list:
+          if nm in df_ord.index:
+            vals = [float(v) for v in df_ord.loc[nm].values if v is not None and not pd.isna(v)]
+            if len(vals) >= 3:
+              return vals[-5:]
+        return []
+
+      rev_vals = _extract_row_series(["Total Revenue", "Operating Revenue"])
+      if len(rev_vals) >= 3 and rev_vals[0] > 0:
+        rev_chg_pct = ((rev_vals[-1] - rev_vals[0]) / abs(rev_vals[0])) * 100.0
+        up_steps = sum(1 for k in range(1, len(rev_vals)) if rev_vals[k] >= rev_vals[k - 1] * 0.99)
+        rev_trend_ok = bool(rev_vals[-1] > rev_vals[0] * 1.01 and up_steps >= (len(rev_vals) - 1) / 2.0)
+
+      eps_vals = _extract_row_series(["Diluted EPS", "Basic EPS", "Net Income", "Net Income Common Stockholders"])
+      if len(eps_vals) >= 3 and eps_vals[-1] > 0:
+        if eps_vals[0] > 0:
+          eps_chg_pct = ((eps_vals[-1] - eps_vals[0]) / abs(eps_vals[0])) * 100.0
+          up_steps_e = sum(1 for k in range(1, len(eps_vals)) if eps_vals[k] >= eps_vals[k - 1] * 0.96)
+          eps_trend_ok = bool(eps_vals[-1] > eps_vals[0] * 1.01 and up_steps_e >= (len(eps_vals) - 1) / 2.0)
+        elif eps_vals[-1] > eps_vals[-2] > 0:
+          eps_trend_ok = True
+    except Exception:
+      pass
+
+  if not rev_trend_ok and not eps_trend_ok and rev_chg_pct is None and eps_chg_pct is None:
+    rg = info.get("revenueGrowth")
+    eg = info.get("earningsGrowth")
+    if isinstance(rg, (int, float)) and rg > 0.01:
+      rev_trend_ok = True
+      rev_chg_pct = rg * 100.0
+    if isinstance(eg, (int, float)) and eg > 0.01 and (not isinstance(t_eps, (int, float)) or t_eps > 0):
+      eps_trend_ok = True
+      eps_chg_pct = eg * 100.0
+
+  rule1_pass = bool((rev_trend_ok or eps_trend_ok) and (not isinstance(t_eps, (int, float)) or t_eps > 0))
+  r1_parts = []
+  if rev_chg_pct is not None:
+    r1_parts.append(f"Rev {rev_chg_pct:+.0f}%")
+  if eps_chg_pct is not None:
+    r1_parts.append(f"EPS {eps_chg_pct:+.0f}%")
+  r1_detail = ", ".join(r1_parts) if r1_parts else "Limited History"
+  trend_str = f"{'Pass' if rule1_pass else 'Fail'} ({r1_detail})"
+
+  # 4. Rule 3: 5-Year Consistent Dividend Growth (no pause/cut over last 5 full dividend years)
+  rule3_pass = False
+  dps_cagr_pct = None
+  dps_str = "No Div"
+  if gross_yield_pct > 0 and divs_series is not None and len(divs_series) > 0:
+    try:
+      idx_d = pd.to_datetime(divs_series.index)
+      if idx_d.tz is not None:
+        idx_d = idx_d.tz_convert("UTC").tz_localize(None)
+      s_d = pd.Series(divs_series.values.astype(float), index=idx_d)
+      s_d = s_d[s_d > 0]
+      if not s_d.empty:
+        by_yr = s_d.groupby(s_d.index.year).sum()
+        cnt_yr = s_d.groupby(s_d.index.year).count()
+        now_yr = datetime.now(ZoneInfo("America/New_York")).year
+        # Use current year if >= 4 payouts already recorded (e.g. Dec) else use last 5 completed years
+        end_yr = now_yr if (int(cnt_yr.get(now_yr, 0)) >= 4) else (now_yr - 1)
+        yrs_5 = [end_yr - 4, end_yr - 3, end_yr - 2, end_yr - 1, end_yr]
+        vals_5 = [float(by_yr.get(y, 0.0)) for y in yrs_5]
+        if all(v > 0 for v in vals_5):
+          no_cut = all(vals_5[k] >= vals_5[k - 1] * 0.97 for k in range(1, 5))
+          grew_5y = vals_5[-1] > vals_5[0] * 1.02
+          dps_cagr_pct = round((((vals_5[-1] / vals_5[0]) ** 0.25) - 1.0) * 100.0, 1)
+          rule3_pass = bool(no_cut and grew_5y)
+          if rule3_pass:
+            dps_str = f"Pass (+{dps_cagr_pct:.1f}%/yr)"
+          elif not no_cut:
+            dps_str = f"Fail (Cut/Irreg, {dps_cagr_pct:+.1f}%/yr)"
+          else:
+            dps_str = f"Fail (Flat {dps_cagr_pct:+.1f}%/yr)"
+        else:
+          missing_cnt = sum(1 for v in vals_5 if v <= 0)
+          dps_str = f"Fail (Paused {missing_cnt}/5y)"
+    except Exception:
+      dps_str = "N/A (Fail)"
+
+  failed_rules = []
+  if not rule1_pass:
+    failed_rules.append("3-5Y Rev/EPS")
+  if not rule2_pass:
+    failed_rules.append("Payout >70%")
+  if not rule3_pass:
+    failed_rules.append("5Y DPS Growth")
+
+  qualified = bool(gross_yield_pct >= 1.0 and rule1_pass and rule2_pass and rule3_pass)
+  return {
+    "Ticker": sym,
+    "Company": comp_name[:26],
+    "Gross_Yield_%": gross_yield_pct,
+    "Net_Yield_HK_%": net_yield_hk_pct,
+    "Payout_Ratio": payout_str,
+    "Payout_Num": payout_pct,
+    "Rev_EPS_3_5Y": trend_str,
+    "DPS_5Y_Growth": dps_str,
+    "DPS_CAGR_%": dps_cagr_pct,
+    "Rule1_Pass": rule1_pass,
+    "Rule2_Pass": rule2_pass,
+    "Rule3_Pass": rule3_pass,
+    "Qualified": qualified,
+    "Failed_Rules": ", ".join(failed_rules) if failed_rules else "All 3 Passed"
+  }
+
+
+@st.cache_data(ttl=14400, show_spinner=False)
+def fetch_dogs_of_the_dow_scan(refresh_bucket=0):
+  """Scans all 30 current Dow Jones constituents for the Modified Dogs of the Dow (3-Rule) screen."""
+  def _audit_one(sym):
+    try:
+      tk = yf.Ticker(sym)
+      info = {}
+      try:
+        info = tk.info or {}
+      except Exception:
+        info = {}
+      divs = None
+      try:
+        divs = tk.dividends
+      except Exception:
+        divs = None
+      inc = None
+      try:
+        inc = tk.income_stmt
+      except Exception:
+        inc = None
+      return _evaluate_dogs_of_dow_rules(sym, info, divs, inc)
+    except Exception:
+      return _evaluate_dogs_of_dow_rules(sym, {}, None, None)
+
+  rows = _safe_parallel_map(_audit_one, DOW_30_TICKERS, max_workers=6)
+  return sorted(rows, key=lambda r: (-r["Gross_Yield_%"], r["Ticker"]))
+
+
 def analyze_six_playbooks(df, account_size=100000, spy_ret_63d=0.0, df_1h=None):
   n = len(df)
   close_arr = df["Close"].values.astype(float)
@@ -1277,38 +1489,86 @@ def analyze_six_playbooks(df, account_size=100000, spy_ret_63d=0.0, df_1h=None):
   }
 
 
-def check_and_fire_active_position_alerts(records):
+ALERT_BUY_MODE_CHOICES = [
+  "High-Conviction Only (Stage 2 HL / 20D Breakout / TCT BOS)",
+  "All Playbooks",
+  "Off (Dashboard Only)"
+]
+HIGH_CONVICTION_BUY_SIGS = {"STAGE 2 HL", "BREAKOUT", "BUY TCT"}
+
+
+def _load_today_alert_state(today_et):
+  state = load_json(STATE_FILE, {"date": today_et, "alerted": [], "locked_out_buys": [], "pending_buys": {}})
+  if not isinstance(state, dict) or state.get("date") != today_et:
+    state = {"date": today_et, "alerted": [], "locked_out_buys": [], "pending_buys": {}}
+  if not isinstance(state.get("alerted"), list):
+    state["alerted"] = []
+  if not isinstance(state.get("locked_out_buys"), list):
+    state["locked_out_buys"] = []
+  if not isinstance(state.get("pending_buys"), dict):
+    state["pending_buys"] = {}
+  return state
+
+
+def check_and_fire_active_position_alerts(records, now_et_override=None):
+  """Fires Stop-Loss (instant), +15% Trim, and <20-EMA (3:30-4:00 PM ET only) alerts strictly for Active Positions.
+  Any STOP HIT or <20-EMA breach immediately locks out BUY alerts on that ticker for the rest of the trading day."""
   if not records or not positions:
     return
   try:
-    now_et = datetime.now(ZoneInfo("America/New_York"))
+    now_et = now_et_override or datetime.now(ZoneInfo("America/New_York"))
     if now_et.weekday() >= 5 or not ((now_et.hour == 9 and now_et.minute >= 30) or (10 <= now_et.hour < 16)):
       return
     today_et = now_et.strftime("%Y-%m-%d")
-    state = load_json(STATE_FILE, {"date": today_et, "alerted": []})
-    if state.get("date") != today_et:
-      state = {"date": today_et, "alerted": []}
-    alerted = set(state.get("alerted", []))
+    state = _load_today_alert_state(today_et)
+    alerted = set(state["alerted"])
+    locked_out = set(state["locked_out_buys"])
+    pending_buys = dict(state["pending_buys"])
+    in_eod_ema_window = (now_et.hour == 15 and now_et.minute >= 30)
+
+    en_stop = bool(settings.get("alert_pos_stop", True))
+    en_tgt15 = bool(settings.get("alert_pos_tgt15", True))
+    en_ema20 = bool(settings.get("alert_pos_ema20", True))
+
     lines = []
+    state_dirty = False
     for pos in positions:
-      sym = pos["Ticker"]
+      sym = str(pos.get("Ticker", "")).strip().upper()
       if sym not in records:
         continue
       d = records[sym]
-      live_price = d["Price"]
-      target15 = pos["Target15"]
-      stop_price = pos["StopLoss"]
-      ema20 = d["EMA20_Val"]
+      live_price = float(d["Price"])
+      target15 = float(pos["Target15"])
+      stop_price = float(pos["StopLoss"])
+      ema20 = float(d["EMA20_Val"])
       pos_id = pos["id"]
-      if live_price <= stop_price and f"{pos_id}_STOP" not in alerted:
-        lines.append(f"STOP HIT: {sym} dropped to ${live_price:,.2f} (Stop was ${stop_price:,.2f})")
-        alerted.add(f"{pos_id}_STOP")
-      if live_price >= target15 and not pos.get("HalfSold", False) and f"{pos_id}_TGT15" not in alerted:
+
+      if live_price <= stop_price:
+        if sym not in locked_out:
+          locked_out.add(sym)
+          pending_buys.pop(sym, None)
+          state_dirty = True
+        if en_stop and f"{pos_id}_STOP" not in alerted:
+          lines.append(f"STOP HIT: {sym} dropped to ${live_price:,.2f} (Stop was ${stop_price:,.2f})")
+          alerted.add(f"{pos_id}_STOP")
+          state_dirty = True
+
+      if en_tgt15 and live_price >= target15 and not pos.get("HalfSold", False) and f"{pos_id}_TGT15" not in alerted:
         lines.append(f"+15% GAIN: {sym} reached ${live_price:,.2f}. Sell 50% ({int(pos['Shares'] * 0.5)} shs) and raise stop.")
         alerted.add(f"{pos_id}_TGT15")
-      if live_price < ema20 and d["Change"] < 0 and f"{pos_id}_EMA20" not in alerted:
-        lines.append(f"BROKE 20-EMA: {sym} dropped to ${live_price:,.2f} (EMA20: ${ema20:,.2f}). Trailing Exit Triggered.")
-        alerted.add(f"{pos_id}_EMA20")
+        state_dirty = True
+
+      # Trailing 20-EMA exit only evaluated in final 30 minutes (3:30-4:00 PM ET) to avoid mid-day whipsaws
+      if en_ema20 and in_eod_ema_window and live_price < ema20 and float(d.get("Change", 0.0)) < 0:
+        if sym not in locked_out:
+          locked_out.add(sym)
+          pending_buys.pop(sym, None)
+          state_dirty = True
+        if f"{pos_id}_EMA20" not in alerted:
+          lines.append(f"BROKE 20-EMA (EOD): {sym} at ${live_price:,.2f} (EMA20: ${ema20:,.2f}). Trailing Exit Triggered.")
+          alerted.add(f"{pos_id}_EMA20")
+          state_dirty = True
+
     if lines:
       for ln in lines:
         try:
@@ -1316,55 +1576,115 @@ def check_and_fire_active_position_alerts(records):
         except Exception:
           pass
       send_ntfy_alert("\n".join(lines), "Active Position Rule Alert")
+    if state_dirty:
       state["alerted"] = sorted(list(alerted))
+      state["locked_out_buys"] = sorted(list(locked_out))
+      state["pending_buys"] = pending_buys
       save_json(STATE_FILE, state)
   except Exception:
     pass
 
 
-def check_and_fire_live_ntfy(records):
+def check_and_fire_live_ntfy(records, now_et_override=None, now_epoch_override=None):
+  """Contradiction-free Watchlist Buy Trigger alerts:
+  - Strictly excludes held Active Positions (no mixed Buy signals on owned stocks)
+  - Never fires fake STOP-LOSS or TAKE PROFIT pushes on unowned watchlist stocks
+  - Enforces same-day Stop-to-Buy lockout (a stock breaching its stop intraday cannot fire a Buy trigger later that day)
+  - Enforces 9:30-9:45 AM ET opening-bell cooldown & 2-cycle confirmation (>=45s apart) to eliminate 1-tick whipsaws."""
   if not records:
     return
   try:
-    now_et = datetime.now(ZoneInfo("America/New_York"))
+    now_et = now_et_override or datetime.now(ZoneInfo("America/New_York"))
     if now_et.weekday() >= 5 or not ((now_et.hour == 9 and now_et.minute >= 30) or (10 <= now_et.hour < 16)):
       return
+    now_ts = float(now_epoch_override if now_epoch_override is not None else time.time())
     today_et = now_et.strftime("%Y-%m-%d")
-    state = load_json(STATE_FILE, {"date": today_et, "alerted": []})
-    if state.get("date") != today_et:
-      state = {"date": today_et, "alerted": []}
-    alerted = set(state.get("alerted", []))
-    new_buys, new_reversals, new_targets, new_stops = [], [], [], []
+    state = _load_today_alert_state(today_et)
+    alerted = set(state["alerted"])
+    locked_out = set(state["locked_out_buys"])
+    pending_buys = dict(state["pending_buys"])
+    state_dirty = False
+
+    held_syms = {str(p.get("Ticker", "")).strip().upper() for p in positions if str(p.get("Ticker", "")).strip()}
+
+    # 1. Silently lock out any watchlist ticker that breaches its stop intraday (prevents $246 dip -> $250 rebound mixed Buy alert)
     for sym, d in records.items():
-      if d["TCT_Priority"] == 0 and f"{sym}_BUY" not in alerted:
-        new_buys.append(f"{sym} ({d['TCT_Short_Sig']} @ ${d['Price']:,.2f} -> Tgt ${d['Target_Price']:,.2f})")
-        alerted.add(f"{sym}_BUY")
-      if d.get("Is_150MA_Reversal_Radar") and f"{sym}_REV150" not in alerted:
+      if float(d.get("Price", 0.0)) <= float(d.get("Stop_Price", -1.0)):
+        if sym not in locked_out:
+          locked_out.add(sym)
+          state_dirty = True
+        if sym in pending_buys:
+          pending_buys.pop(sym, None)
+          state_dirty = True
+
+    # 2. Opening-bell cooldown: suppress automated Buy / Reversal pushes during 9:30-9:45 AM ET
+    if now_et.hour == 9 and now_et.minute < 45:
+      if state_dirty:
+        state["locked_out_buys"] = sorted(list(locked_out))
+        state["pending_buys"] = pending_buys
+        save_json(STATE_FILE, state)
+      return
+
+    buy_mode = str(settings.get("alert_buy_mode", ALERT_BUY_MODE_CHOICES[0]))
+    en_rev150 = bool(settings.get("alert_rev150", False))
+
+    new_buys, new_reversals = [], []
+    active_qualifying_buys = set()
+
+    for sym, d in records.items():
+      if sym in held_syms or sym in locked_out:
+        if sym in pending_buys:
+          pending_buys.pop(sym, None)
+          state_dirty = True
+        continue
+
+      # Evaluate Watchlist Buy Trigger according to user's mode
+      buy_qualifies = False
+      if buy_mode == "All Playbooks":
+        buy_qualifies = (d.get("TCT_Priority") == 0)
+      elif buy_mode.startswith("High-Conviction"):
+        buy_qualifies = (d.get("TCT_Priority") == 0 and str(d.get("TCT_Short_Sig", "")) in HIGH_CONVICTION_BUY_SIGS)
+
+      if buy_qualifies and f"{sym}_BUY" not in alerted:
+        active_qualifying_buys.add(sym)
+        first_seen = pending_buys.get(sym)
+        if first_seen is None:
+          # Cycle 1: stage as pending (wait for 2nd consecutive confirmation >= 45s later)
+          pending_buys[sym] = now_ts
+          state_dirty = True
+        elif (now_ts - float(first_seen)) >= 45.0:
+          # Cycle 2 confirmed: fire push notification
+          new_buys.append(f"{sym} ({d['TCT_Short_Sig']} @ ${d['Price']:,.2f} -> Tgt ${d['Target_Price']:,.2f})")
+          alerted.add(f"{sym}_BUY")
+          pending_buys.pop(sym, None)
+          state_dirty = True
+      elif sym in pending_buys:
+        # Signal faded before 2nd cycle confirmation -> drop pending
+        pending_buys.pop(sym, None)
+        state_dirty = True
+
+      if en_rev150 and d.get("Is_150MA_Reversal_Radar") and f"{sym}_REV150" not in alerted:
         new_reversals.append(f"{sym} (${d['Price']:,.2f} > 150MA ${d.get('SMA150_Val', d['Price']):,.2f})")
         alerted.add(f"{sym}_REV150")
-      if d["Price"] >= d["Target_Price"] * 0.996 and f"{sym}_TGT" not in alerted:
-        new_targets.append(f"{sym} Hit Target (${d['Price']:,.2f} >= ${d['Target_Price']:,.2f})")
-        alerted.add(f"{sym}_TGT")
-      if d["Price"] <= d["Stop_Price"] and f"{sym}_STOP" not in alerted:
-        new_stops.append(f"{sym} Hit Stop (${d['Price']:,.2f} <= ${d['Stop_Price']:,.2f})")
-        alerted.add(f"{sym}_STOP")
-    if new_buys or new_reversals or new_targets or new_stops:
+        state_dirty = True
+
+    if new_buys or new_reversals:
       lines = []
       if new_buys:
-        lines.append("INSTANT BUY / STAGE 2 HL: " + ", ".join(new_buys[:6]))
+        lines.append("CONFIRMED WATCHLIST BUY: " + ", ".join(new_buys[:6]))
       if new_reversals:
         lines.append("150-MA REVERSAL RADAR: " + ", ".join(new_reversals[:6]))
-      if new_targets:
-        lines.append("TAKE PROFIT HIT: " + ", ".join(new_targets[:6]))
-      if new_stops:
-        lines.append("STOP-LOSS TRIGGERED: " + ", ".join(new_stops[:6]))
       for ln in lines:
         try:
           st.toast(ln)
         except Exception:
           pass
-      send_ntfy_alert("\n".join(lines), "Live Intraday Trigger Alert")
+      send_ntfy_alert("\n".join(lines), "Live Watchlist Trigger Alert")
+
+    if state_dirty:
       state["alerted"] = sorted(list(alerted))
+      state["locked_out_buys"] = sorted(list(locked_out))
+      state["pending_buys"] = pending_buys
       save_json(STATE_FILE, state)
   except Exception:
     pass
@@ -1567,8 +1887,8 @@ def fetch_batch_market_data(tickers, account_size=100000, refresh_bucket=0):
   if results:
     if "last_good_data" in st.session_state:
       st.session_state.last_good_data.update(results)
-    check_and_fire_live_ntfy(results)
     check_and_fire_active_position_alerts(results)
+    check_and_fire_live_ntfy(results)
     return results
   return {k: v for k, v in st.session_state.get("last_good_data", {}).items() if k in clean_tickers}
 
@@ -5702,7 +6022,7 @@ st.sidebar.markdown(
   f'<div style="padding-top:6px;font-size:0.71rem;color:#a1a1aa;line-height:1.50;">'
   f'<span style="display:inline-block;width:7px;height:7px;background:#22c55e;border-radius:50%;margin-right:6px;vertical-align:middle;"></span>'
   f'<span style="color:#e2e8f0;font-weight:600;">{sync_badge}</span>'
-  f' <span style="color:#c5a059;font-weight:700;">· v12.11</span><br>'
+  f' <span style="color:#c5a059;font-weight:700;">· v12.12</span><br>'
   f'{ai_badge}</div>',
   unsafe_allow_html=True
 )
@@ -6396,6 +6716,7 @@ new TradingView.widget({{
       return list(dict.fromkeys([s for sc in selected_secs for s in GICS_SECTORS[sc]]))
 
     def _save_screener_results(match_list, title_str):
+      st.session_state["dogs_dow_results"] = None
       st.session_state.screener_matches = match_list
       st.session_state.screener_tickers = [m["Ticker"] for m in match_list]
       st.session_state.screener_title = title_str
@@ -6428,6 +6749,77 @@ new TradingView.widget({{
     if r2_c4.button("RSI-2 Oversold Bounce", use_container_width=True):
       s_data = fetch_batch_market_data(get_target_universe(list(GICS_SECTORS.keys())), account_size=settings["account_size"])
       _save_screener_results(sorted([d for d in s_data.values() if d["Is_Oversold_Swing"]], key=lambda x: x["RSI2"]), "RSI-2 Oversold Bounce")
+
+    r3_c1, r3_c2 = st.columns([2.2, 1.8])
+    if r3_c1.button("Dogs of the Dow (3-Rule High-Yield Screen)", use_container_width=True, type="primary", key="btn_dogs_dow_scan"):
+      with st.spinner("Auditing all 30 Dow Jones constituents (Dividend Yield, Payout <=70%, 3-5Y Rev/EPS, 5Y DPS Growth)..."):
+        dow_fund_rows = fetch_dogs_of_the_dow_scan(refresh_bucket=int(time.time() // 14400))
+        dow_tech_map = fetch_batch_market_data(DOW_30_TICKERS, account_size=settings["account_size"])
+        st.session_state["dogs_dow_results"] = {"fund": dow_fund_rows, "tech": dow_tech_map}
+        st.session_state.screener_matches = None
+        st.session_state.screener_tickers = None
+        st.session_state.screener_title = "Dogs of the Dow (3-Rule)"
+        persist_ui_state()
+    r3_c2.caption("Dow 30 Filter: (1) 3-5Y Upward Rev/EPS, (2) Payout <= 70%, (3) 5Y DPS Growth. Shows Gross & Net (-30% HK tax) yields + entry levels.")
+
+    if st.session_state.get("dogs_dow_results") is not None:
+      dd_pack = st.session_state["dogs_dow_results"]
+      dd_fund = dd_pack.get("fund") or []
+      dd_tech = dd_pack.get("tech") or {}
+      qual_rows, trap_rows = [], []
+      for item in dd_fund:
+        t_sym = item["Ticker"]
+        td = dd_tech.get(t_sym, {})
+        row_out = {
+          "Ticker": t_sym,
+          "Company": item["Company"],
+          "Price": round(float(td.get("Price", 0.0)), 2) if td else np.nan,
+          "Gross Yield %": item["Gross_Yield_%"],
+          "Net Yield (HK -30%)": item["Net_Yield_HK_%"],
+          "Payout (<=70%)": item["Payout_Ratio"],
+          "3-5Y Rev/EPS": item["Rev_EPS_3_5Y"],
+          "5Y DPS Growth": item["DPS_5Y_Growth"],
+          "Signal": td.get("TCT_Short_Sig", "N/A"),
+          "Buy Trigger": round(float(td.get("BOS_Level", 0.0)), 2) if td else np.nan,
+          "Stop-Loss": round(float(td.get("Stop_Price", 0.0)), 2) if td else np.nan,
+          "Target": round(float(td.get("Target_Price", 0.0)), 2) if td else np.nan,
+          "R/R": round(float(td.get("Potential_RR", td.get("R_Multiple", 0.0))), 2) if td else np.nan,
+          "Failed Rules": item["Failed_Rules"]
+        }
+        if item["Qualified"]:
+          qual_rows.append(row_out)
+        elif item["Gross_Yield_%"] >= 1.50 or t_sym in ("NKE", "DIS", "VZ", "MMM", "BA", "IBM", "CVX", "MRK", "KO", "PG", "JNJ", "AMGN"):
+          trap_rows.append(row_out)
+
+      st.markdown("---")
+      hdr_d1, hdr_d2 = st.columns([4.5, 1.2])
+      hdr_d1.markdown(f"### Qualified Modified Dogs of the Dow ({len(qual_rows)} Passed All 3 Rules)")
+      if hdr_d2.button("Close Dogs View", use_container_width=True, key="btn_close_dogs_dow"):
+        st.session_state["dogs_dow_results"] = None
+        st.rerun()
+
+      if qual_rows:
+        q_cols = ["Ticker", "Company", "Price", "Gross Yield %", "Net Yield (HK -30%)", "Payout (<=70%)", "3-5Y Rev/EPS", "5Y DPS Growth", "Signal", "Buy Trigger", "Stop-Loss", "Target", "R/R"]
+        st.dataframe(pd.DataFrame([{k: r[k] for k in q_cols} for r in qual_rows]), use_container_width=True, hide_index=True)
+        pills_q = "".join([f'<a href="?inspect={r["Ticker"]}" target="_self" class="pill">{i + 1}. {r["Ticker"]} ({r["Gross Yield %"]:.2f}%)</a>' for i, r in enumerate(qual_rows[:12])])
+        st.markdown(f"<div style='margin:4px 0 8px 0;'><b>Tap to Inspect Chart:</b> {pills_q}</div>", unsafe_allow_html=True)
+        add_c1, add_c2, add_c3 = st.columns([1.8, 1.8, 1.4])
+        dog_pick_sym = add_c1.selectbox("Add Dog Ticker to Watchlist", [r["Ticker"] for r in qual_rows], key="dogs_add_sym_sel")
+        dog_pick_folder = add_c2.selectbox("Target Watchlist Folder", list(watchlists.keys()), index=1, key="dogs_add_folder_sel")
+        if add_c3.button("Add Selected Dog", type="primary", use_container_width=True, key="dogs_add_btn"):
+          if dog_pick_sym not in watchlists[dog_pick_folder]:
+            watchlists[dog_pick_folder].append(dog_pick_sym)
+            sync_file_to_github(watchlists, DATA_FILE)
+            st.success(f"Added {dog_pick_sym} to {dog_pick_folder}.")
+          else:
+            st.info(f"{dog_pick_sym} is already in {dog_pick_folder}.")
+      else:
+        st.warning("No Dow 30 stocks passed all 3 strict rules on this fetch (Yahoo fundamental fields may have been rate-limited; retry in a moment).")
+
+      if trap_rows:
+        st.markdown(f"#### Flagged High-Yield Traps & Watch Exceptions ({len(trap_rows)} Failed 1+ Rules)")
+        t_cols = ["Ticker", "Company", "Price", "Gross Yield %", "Net Yield (HK -30%)", "Failed Rules", "Payout (<=70%)", "3-5Y Rev/EPS", "5Y DPS Growth", "Signal"]
+        st.dataframe(pd.DataFrame([{k: r[k] for k in t_cols} for r in trap_rows[:12]]), use_container_width=True, hide_index=True)
 
     with st.expander("Custom Sector & Technical Filter Builder", expanded=False):
       f_col1, f_col2, f_col3 = st.columns([1.2, 1.4, 1.4])
@@ -6996,15 +7388,42 @@ new TradingView.widget({{
       tg_tok_val = tg_c1.text_input("Telegram Bot Token (Optional)", value=str(settings.get("tg_bot_token", "")), type="password")
       tg_chat_val = tg_c2.text_input("Telegram Chat ID (Optional)", value=str(settings.get("tg_chat_id", "")))
 
+      st.markdown("**Intraday Push Alert Filters (Anti-Whipsaw Engine)**")
+      ac_1, ac_2 = st.columns(2)
+      chk_pos_stop = ac_1.checkbox("Active Position Hard Stop-Loss (Instant)", value=bool(settings.get("alert_pos_stop", True)), key="set_al_pos_stop")
+      chk_pos_tgt15 = ac_2.checkbox("Active Position +15% Trim Target", value=bool(settings.get("alert_pos_tgt15", True)), key="set_al_pos_tgt15")
+      chk_pos_ema20 = ac_1.checkbox("Active Position <20-EMA (3:30-4:00 PM ET)", value=bool(settings.get("alert_pos_ema20", True)), key="set_al_pos_ema20")
+      chk_rev150 = ac_2.checkbox("150-MA Reversal Radar Push", value=bool(settings.get("alert_rev150", False)), key="set_al_rev150")
+      cur_bm = str(settings.get("alert_buy_mode", ALERT_BUY_MODE_CHOICES[0]))
+      sel_buy_mode = st.selectbox(
+        "Watchlist Buy Trigger Pushes (Excludes Held Stocks)",
+        ALERT_BUY_MODE_CHOICES,
+        index=ALERT_BUY_MODE_CHOICES.index(cur_bm) if cur_bm in ALERT_BUY_MODE_CHOICES else 0,
+        key="set_al_buy_mode"
+      )
+      st.caption("Built-in anti-whipsaw guards: 9:30-9:45 AM ET buy cooldown, 2-cycle buy confirmation, same-day Stop-to-Buy lockout, and zero fake stop alerts on unowned watchlist stocks.")
+
       btn_n1, btn_n2 = st.columns(2)
-      if btn_n1.button("Save Notification Channel", type="primary", use_container_width=True):
-        settings.update({"notif_channel": sel_ch, "ntfy_topic": ntfy_val.strip(), "tg_bot_token": tg_tok_val.strip(), "tg_chat_id": tg_chat_val.strip()})
+      if btn_n1.button("Save Notification Channel & Alert Rules", type="primary", use_container_width=True):
+        settings.update({
+          "notif_channel": sel_ch, "ntfy_topic": ntfy_val.strip(),
+          "tg_bot_token": tg_tok_val.strip(), "tg_chat_id": tg_chat_val.strip(),
+          "alert_pos_stop": bool(chk_pos_stop), "alert_pos_tgt15": bool(chk_pos_tgt15),
+          "alert_pos_ema20": bool(chk_pos_ema20), "alert_buy_mode": sel_buy_mode,
+          "alert_rev150": bool(chk_rev150)
+        })
         ok_n, msg_n = sync_file_to_github(settings, SETTINGS_FILE)
-        st.success(f"Notification channel saved ({msg_n})")
+        st.success(f"Notification settings & alert filters saved ({msg_n})")
 
       current_data = fetch_batch_market_data(get_all_monitored_tickers(), account_size=settings["account_size"])
       if btn_n2.button("Send Live 8-Playbook Briefing Now", use_container_width=True):
-        settings.update({"notif_channel": sel_ch, "ntfy_topic": ntfy_val.strip(), "tg_bot_token": tg_tok_val.strip(), "tg_chat_id": tg_chat_val.strip()})
+        settings.update({
+          "notif_channel": sel_ch, "ntfy_topic": ntfy_val.strip(),
+          "tg_bot_token": tg_tok_val.strip(), "tg_chat_id": tg_chat_val.strip(),
+          "alert_pos_stop": bool(chk_pos_stop), "alert_pos_tgt15": bool(chk_pos_tgt15),
+          "alert_pos_ema20": bool(chk_pos_ema20), "alert_buy_mode": sel_buy_mode,
+          "alert_rev150": bool(chk_rev150)
+        })
         st2_hl = [f"{k} (${v['Price']:.2f})" for k, v in current_data.items() if v.get("Is_Stage2_Higher_Low")]
         rev_150 = [f"{k} (${v['Price']:.2f} > 150MA ${v.get('SMA150_Val', v['Price']):.2f})" for k, v in current_data.items() if v.get("Is_150MA_Reversal_Radar")]
         buys = [f"{k} ({v['TCT_Short_Sig']} @ ${v['Price']:.2f} -> Tgt ${v['Target_Price']:.2f})" for k, v in current_data.items() if v["TCT_Priority"] == 0]
